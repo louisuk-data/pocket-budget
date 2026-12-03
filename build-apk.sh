@@ -36,8 +36,8 @@ android {
         applicationId 'uk.pocketbudget.app'
         minSdk 24
         targetSdk 34
-        versionCode 2
-        versionName '1.1'
+        versionCode 3
+        versionName '1.2'
     }
     signingConfigs {
         release {
@@ -99,6 +99,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.ValueCallback;
@@ -120,6 +121,21 @@ public class MainActivity extends Activity {
 
     // Lets the web app save exports and backups: Android asks where to put the file.
     public class Bridge {
+        // Matches the phone's top and bottom bars to the theme chosen in the app.
+        @JavascriptInterface
+        public void setBarColor(final String hex, final boolean light) {
+            runOnUiThread(() -> {
+                try {
+                    int c = Color.parseColor(hex);
+                    getWindow().setStatusBarColor(c);
+                    getWindow().setNavigationBarColor(c);
+                    web.setBackgroundColor(c);
+                    int f = 0;
+                    if (light) { f |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR; if (android.os.Build.VERSION.SDK_INT >= 26) f |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR; }
+                    getWindow().getDecorView().setSystemUiVisibility(f);
+                } catch (Exception e) { }
+            });
+        }
         @JavascriptInterface
         public void saveFile(final String name, final String mime, final String text) {
             runOnUiThread(() -> {
@@ -137,10 +153,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(Color.parseColor("#070f11"));
-        getWindow().setNavigationBarColor(Color.parseColor("#070f11"));
+        getWindow().setStatusBarColor(Color.parseColor("#f7f8f7"));
+        getWindow().setNavigationBarColor(Color.parseColor("#f7f8f7"));
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#070f11"));
+        web.setBackgroundColor(Color.parseColor("#f7f8f7"));
         setContentView(web);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);

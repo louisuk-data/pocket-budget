@@ -398,7 +398,7 @@ function syncEd() { // copy what is typed in the edit form into ed
 // ed holds the form while editing, so adding or removing an item line keeps what was typed.
 function editRow(t) {
   const e = ed;
-  const items = e.items.map((i, n) => `<div class="li"><input class="nm" data-einame="${n}" value="${esc(i.name)}" placeholder="Item" aria-label="Item name"><input class="pr" data-eiprice="${n}" inputmode="decimal" placeholder="£" value="${i.price != null ? (i.price / 100).toFixed(2) : ''}" aria-label="Price"><button class="x" data-eidel="${n}" aria-label="Remove item">✕</button></div>`).join('');
+  const items = e.items.map((i, n) => `<div class="li"><input class="nm" data-einame="${n}" value="${esc(i.name)}" placeholder="Item" aria-label="Item name"><input class="iqty" data-eiqty="${n}" inputmode="numeric" value="${qOf(i)}" aria-label="Quantity"><input class="pr" data-eiprice="${n}" inputmode="decimal" placeholder="£" value="${i.price != null ? (i.price / 100).toFixed(2) : ''}" aria-label="Price"><button class="x" data-eidel="${n}" aria-label="Remove item">✕</button></div>`).join('');
   return `<div class="row editing" style="display:block" id="edit-row"><h2 style="margin:4px 0 10px">Edit entry</h2>
   <div class="seg"><button data-etype="debit" class="debit ${editType === 'debit' ? 'on' : ''}">Debit (out)</button><button data-etype="credit" class="credit ${editType === 'credit' ? 'on' : ''}">Credit (in)</button></div>
   <div class="grid2"><label>Amount (£)<input id="e-amt" inputmode="decimal" value="${esc(e.amt)}"></label><label>Date<input id="e-date" type="date" value="${e.date}"></label></div>
@@ -406,7 +406,7 @@ function editRow(t) {
   <div class="tags" id="e-tags"></div>
   <label>Category${catField('e-cat', e.cat)}</label>
   <label class="check"><input id="e-rec" type="checkbox" ${e.rec ? 'checked' : ''}> Repeats every month</label>
-  ${e.items.length || t.estimate ? `<div class="sect"><span>Items${t.estimate ? ' (estimates: put in the actual prices)' : ''}</span></div>${items}<div class="acts"><button class="btn alt sm" id="e-additem">+ Add item</button></div><p class="note">Changing item prices updates the amount.</p>` : `<div class="acts"><button class="btn alt sm" id="e-additem">+ Add item breakdown</button></div>`}
+  ${e.items.length || t.estimate ? `<div class="sect"><span>Items${t.estimate ? ' (estimates: put in the actual prices)' : ''}</span></div>${items}<div class="acts"><button class="btn alt sm" id="e-additem">+ Add item</button></div><p class="note">Prices are totals for each line. Changing a price or quantity updates the amount.</p>` : `<div class="acts"><button class="btn alt sm" id="e-additem">+ Add item breakdown</button></div>`}
   <div class="acts"><button class="btn sm" data-esave="${t.id}">Save</button><button class="btn alt sm" data-ecancel>Cancel</button><button class="btn del sm" data-del="${t.id}" style="margin-left:auto">Delete</button></div></div>`;
 }
 
@@ -425,7 +425,7 @@ function txView() {
   if (!tx.length) h += '<div class="empty">Nothing yet. Add your first entry above.</div>';
   for (const t of tx) {
     if (t.id === editId) { h += editRow(t); continue; }
-    h += `<div class="row"><div class="l"><div>${esc(t.desc || t.cat)}${t.bankId ? '<span class="chip ok">Matched</span>' : '<span class="chip">Planned</span>'}${t.recurring ? '<span class="chip">Monthly</span>' : ''}${t.estimate ? '<span class="chip est">Estimate</span>' : ''}</div><small>${ukd(t.date)} · ${esc(t.cat)}${t.items && t.items.length ? ' · ' + esc(t.items.map(i => i.name).join(', ')) : ''}</small></div><div style="text-align:right"><div class="amt ${t.type === 'credit' ? 'in' : 'out'}">${t.type === 'credit' ? '+' : '−'}${fmt(t.amount)}</div><div class="acts" style="justify-content:flex-end;margin-top:4px;flex-wrap:nowrap"><button class="btn alt sm" data-edit="${t.id}">Edit</button><button class="btn del sm" data-del="${t.id}">Delete</button></div></div></div>`;
+    h += `<div class="row"><div class="l"><div>${esc(t.desc || t.cat)}${t.bankId ? '<span class="chip ok">Matched</span>' : '<span class="chip">Planned</span>'}${t.recurring ? '<span class="chip">Monthly</span>' : ''}${t.estimate ? '<span class="chip est">Estimate</span>' : ''}</div><small>${ukd(t.date)} · ${esc(t.cat)}${t.items && t.items.length ? ' · ' + esc(t.items.map(i => qtyLabel(i) + i.name).join(', ')) : ''}</small></div><div style="text-align:right"><div class="amt ${t.type === 'credit' ? 'in' : 'out'}">${t.type === 'credit' ? '+' : '−'}${fmt(t.amount)}</div><div class="acts" style="justify-content:flex-end;margin-top:4px;flex-wrap:nowrap"><button class="btn alt sm" data-edit="${t.id}">Edit</button><button class="btn del sm" data-del="${t.id}">Delete</button></div></div></div>`;
   }
   return h + '</div>';
 }
@@ -451,8 +451,14 @@ function wireEntries() {
     const itemSum = () => ed.items.reduce((a, i) => a + (i.price || 0), 0);
     document.querySelectorAll('[data-einame]').forEach(i => i.oninput = () => { ed.items[+i.dataset.einame].name = i.value; });
     document.querySelectorAll('[data-eiprice]').forEach(i => i.oninput = () => {
-      const p = toPence(i.value); ed.items[+i.dataset.eiprice].price = i.value.trim() === '' || isNaN(p) ? null : p;
+      const p = toPence(i.value); delete ed.items[+i.dataset.eiprice].unit; ed.items[+i.dataset.eiprice].price = i.value.trim() === '' || isNaN(p) ? null : p;
       if (itemSum() > 0) { ed.amt = (itemSum() / 100).toFixed(2); $('#e-amt').value = ed.amt; }
+    });
+    document.querySelectorAll('[data-eiqty]').forEach(i => i.onchange = () => {
+      syncEd(); const it = ed.items[+i.dataset.eiqty], q = Math.max(1, Math.round(Number(i.value) || 1));
+      if (it.unit == null && it.price != null) it.unit = Math.round(it.price / qOf(it));
+      it.qty = q; if (it.unit != null) it.price = it.unit * q;
+      if (itemSum() > 0) ed.amt = (itemSum() / 100).toFixed(2); render();
     });
     document.querySelectorAll('[data-eidel]').forEach(b => b.onclick = () => { syncEd(); ed.items.splice(+b.dataset.eidel, 1); if (itemSum() > 0) ed.amt = (itemSum() / 100).toFixed(2); render(); });
     const ai = $('#e-additem'); if (ai) ai.onclick = () => { syncEd(); ed.items.push({name: '', price: null}); render(); const n = document.querySelectorAll('[data-einame]'); n[n.length - 1].focus(); };
@@ -464,7 +470,7 @@ function wireEntries() {
     if (isNaN(amount) || amount <= 0 || !date) { alert('Enter an amount and a date.'); return; }
     syncEd();
     Object.assign(t, {amount, date, type: editType, desc: $('#e-desc').value.trim(), cat: catVal('e-cat'), recurring: $('#e-rec').checked});
-    const items = ed.items.filter(i => i.name.trim()).map(i => ({name: i.name.trim(), price: i.price}));
+    const items = ed.items.filter(i => i.name.trim()).map(i => ({name: i.name.trim(), qty: qOf(i), price: i.price}));
     if (items.length) t.items = items; else delete t.items;
     if (t.estimate && items.length) delete t.estimate;
     if (t.bankId) { // keep the bank match only if it still fits
@@ -631,6 +637,18 @@ function liveView() {
 
 
 /* ---------- shopping lists, roll-up and receipts ---------- */
+// Quantities: list items keep a price per item; entries and receipt lines keep the line total.
+const qOf = i => Math.max(1, Math.round(Number(i.qty) || 1));
+const lineOf = i => i.price == null ? null : i.price * qOf(i);
+const qtyLabel = i => qOf(i) > 1 ? `${qOf(i)}× ` : '';
+const UNIT_WORD = /^(l|ltr|litres?|liters?|kg|g|grams?|ml|cl|pt|pints?|pk|packs?|oz|lb|inch|in|cm|mm|%)\b/i;
+// "3 milk", "3x milk", "milk x3" → name and quantity ("2 litre milk" stays as it is)
+function splitQty(text) {
+  const t = String(text).trim(); let m;
+  if ((m = t.match(/^(\d{1,2})\s*[x×*]\s*(.+)$/i)) || ((m = t.match(/^(\d{1,2})\s+(.+)$/)) && !UNIT_WORD.test(m[2]))) return {name: m[2].trim(), qty: Math.max(1, +m[1])};
+  if ((m = t.match(/^(.+?)\s*[x×*]\s*(\d{1,2})$/i))) return {name: m[1].trim(), qty: Math.max(1, +m[2])};
+  return {name: t, qty: 1};
+}
 const curList = () => S.lists.find(l => l.id === S.listId) || S.lists[0];
 const draftSum = () => draft.lines.filter(l => l.on && l.price != null).reduce((a, l) => a + l.price, 0);
 const draftTotal = () => draft.total != null ? draft.total : draftSum();
@@ -643,10 +661,10 @@ function matchList(lines) {
 function listView() {
   if (draft) return draftView();
   const L0 = curList(), todo = L0.items.filter(i => !i.got), got = L0.items.filter(i => i.got);
-  const sum = xs => xs.reduce((a, i) => a + (i.price || 0), 0), gotSum = sum(got), missing = got.filter(i => i.price == null).length;
-  const row = i => `<div class="li ${i.got ? 'got' : ''}"><button class="tick" data-iget="${i.id}" aria-pressed="${i.got}" aria-label="${i.got ? 'Put back' : 'Got'} ${esc(i.name)}">✓</button><input class="nm" data-iname="${i.id}" value="${esc(i.name)}" aria-label="Item name"><input class="pr" data-iprice="${i.id}" inputmode="decimal" placeholder="£ est." value="${i.price != null ? (i.price / 100).toFixed(2) : ''}" aria-label="Estimated price"><button class="x" data-idel="${i.id}" aria-label="Remove ${esc(i.name)}">✕</button></div>`;
+  const sum = xs => xs.reduce((a, i) => a + (lineOf(i) || 0), 0), gotSum = sum(got), missing = got.filter(i => i.price == null).length, nGot = got.reduce((a, i) => a + qOf(i), 0);
+  const row = i => `<div class="li ${i.got ? 'got' : ''}"><button class="tick" data-iget="${i.id}" aria-pressed="${i.got}" aria-label="${i.got ? 'Put back' : 'Got'} ${esc(i.name)}">✓</button><div class="nmwrap"><input class="nm" data-iname="${i.id}" value="${esc(i.name)}" aria-label="Item name">${qOf(i) > 1 && i.price != null ? `<small>${qOf(i)} × ${fmt(i.price)} = ${fmt(lineOf(i))}</small>` : ''}</div><div class="qty"><button data-iqty="${i.id}" data-d="-1" aria-label="One fewer ${esc(i.name)}" ${qOf(i) <= 1 ? 'disabled' : ''}>−</button><span aria-label="Quantity">${qOf(i)}</span><button data-iqty="${i.id}" data-d="1" aria-label="One more ${esc(i.name)}">+</button></div><input class="pr" data-iprice="${i.id}" inputmode="decimal" placeholder="£ each" value="${i.price != null ? (i.price / 100).toFixed(2) : ''}" aria-label="Estimated price each"><button class="x" data-idel="${i.id}" aria-label="Remove ${esc(i.name)}">✕</button></div>`;
   let h = `<div class="card"><div class="listtabs">${S.lists.map(l => `<button data-lpick="${l.id}" class="${l.id === L0.id ? 'on' : ''}">${esc(l.name)} · ${l.items.length}</button>`).join('')}<button id="l-new">+ New list</button></div>
-  <div class="quickadd"><input id="i-name" placeholder="Add an item…" enterkeyhint="done" autocomplete="off" aria-label="Item to buy"><input id="i-price" class="qp" inputmode="decimal" placeholder="£ est." aria-label="Estimated price"><button class="btn" id="i-add" aria-label="Add item">+</button></div>
+  <div class="quickadd"><input id="i-name" placeholder="Add an item, e.g. 2 milk" enterkeyhint="done" autocomplete="off" aria-label="Item to buy"><input id="i-price" class="qp" inputmode="decimal" placeholder="£ each" aria-label="Estimated price each"><button class="btn" id="i-add" aria-label="Add item">+</button></div>
   ${lastAdded ? `<p class="note">Added ${esc(lastAdded)}. Keep typing to add more.</p>` : ''}</div>`;
   if (msg && tab === 'list') h += `<div class="card"><p class="warn" style="margin:0">${esc(msg)}</p>${lastSpend ? `<div class="acts"><button class="btn alt sm" data-edit="${lastSpend}">Edit with actual prices</button></div>` : ''}</div>`;
   h += '<div class="card">';
@@ -655,7 +673,7 @@ function listView() {
   if (got.length) h += `<div class="sect"><span>In the basket · ${got.length}</span><span>${fmt(gotSum)}</span></div>${got.map(row).join('')}<div class="acts"><button class="btn alt sm" id="l-untick">Put all back</button></div>`;
   if (L0.items.length && !got.length) h += '<p class="note">Tap the circle when you get something.</p>';
   h += `<details style="margin-top:14px"><summary class="note" style="cursor:pointer">List name and delete</summary><label style="margin:10px 0 0">List name<input id="l-title" value="${esc(L0.name)}"></label>${S.lists.length > 1 ? '<div class="acts"><button class="btn alt sm" id="l-del">Delete this list</button></div>' : ''}</details></div>`;
-  if (got.length) h += `<div class="card checkout"><div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px"><div><small style="color:var(--muted)">Estimated total · ${got.length} item${got.length === 1 ? '' : 's'}</small><div class="big out">${fmt(gotSum)}</div></div><label style="margin:0;flex:0 1 160px">Category${catField('l-cat', S.listCat)}</label></div>
+  if (got.length) h += `<div class="card checkout"><div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px"><div><small style="color:var(--muted)">Estimated total · ${nGot} item${nGot === 1 ? '' : 's'}</small><div class="big out">${fmt(gotSum)}</div></div><label style="margin:0;flex:0 1 160px">Category${catField('l-cat', S.listCat)}</label></div>
     ${missing ? `<p class="note">${missing} item${missing === 1 ? ' has' : 's have'} no estimate, so ${missing === 1 ? 'it counts' : 'they count'} as £0 for now.</p>` : ''}
     <button class="btn outbtn" id="l-spend" style="margin-top:12px" ${gotSum > 0 ? '' : 'disabled'}>Add ${fmt(gotSum)} estimate to spending</button>
     <p class="note">${gotSum > 0 ? 'This uses your estimates. After adding, you can edit it with the actual prices.' : 'Add a price estimate to at least one item first.'}</p></div>`;
@@ -670,7 +688,8 @@ function draftView() {
   let h = `<div class="card"><h2>${d.source === 'receipt' ? 'Check your receipt' : 'Check what you bought'}</h2><p class="note" style="margin:-6px 0 10px">Nothing is added until you confirm. Edit, untick or remove any line.</p>
   <label>Shop or description<input id="d-desc" value="${esc(d.desc)}" autocomplete="off"></label><div class="tags" id="d-tags"></div>
   <div class="grid2"><label>Date<input type="date" id="d-date" value="${d.date}"></label><label>Category${catField('d-cat', d.cat)}</label></div>`;
-  for (const l of d.lines) h += `<div class="row item"><input type="checkbox" data-don="${l.id}" ${l.on ? 'checked' : ''} aria-label="Include ${esc(l.name)}"><input class="iname ${l.on ? '' : 'done'}" data-dname="${l.id}" value="${esc(l.name)}" aria-label="Item"><input class="iprice ${l.price == null && l.on ? 'need' : ''}" data-dprice="${l.id}" inputmode="decimal" placeholder="£" value="${l.price != null ? (l.price / 100).toFixed(2) : ''}" aria-label="Price"><button class="x" data-ddel="${l.id}" aria-label="Remove ${esc(l.name)}">✕</button></div>`;
+  for (const l of d.lines) h += `<div class="row item"><input type="checkbox" data-don="${l.id}" ${l.on ? 'checked' : ''} aria-label="Include ${esc(l.name)}"><input class="iname ${l.on ? '' : 'done'}" data-dname="${l.id}" value="${esc(l.name)}" aria-label="Item"><input class="iqty" data-dqty="${l.id}" inputmode="numeric" value="${qOf(l)}" aria-label="Quantity"><input class="iprice ${l.price == null && l.on ? 'need' : ''}" data-dprice="${l.id}" inputmode="decimal" placeholder="£" value="${l.price != null ? (l.price / 100).toFixed(2) : ''}" aria-label="Price"><button class="x" data-ddel="${l.id}" aria-label="Remove ${esc(l.name)}">✕</button></div>`;
+  if (d.lines.length) h = h.replace(/(<div class="row item">)/, '<div class="colhead"><span>Item</span><span>Qty</span><span>Total £</span></div>$1');
   if (!d.lines.length) h += '<div class="empty" style="padding:10px 0">No lines could be read. Add them yourself or type the total below.</div>';
   h += `<div class="acts"><button class="btn alt sm" id="d-addline">+ Add a line</button></div>
   <div class="totalbox"><div><small>Lines add up to</small><b id="d-sum">${fmt(sum)}</b></div><label style="margin:0">Total paid (£)<input id="d-total" inputmode="decimal" value="${(draftTotal() / 100).toFixed(2)}"></label></div>
@@ -697,7 +716,11 @@ function wireList() {
   const addItem = () => {
     const name = $('#i-name').value.trim(); if (!name) { $('#i-name').focus(); return; }
     const pr = toPence($('#i-price').value);
-    L0.items.push({id: uid(), name, price: isNaN(pr) ? null : pr, got: false}); lastAdded = name; msg = ''; save(); render(); $('#i-name').focus();
+    const q = splitQty(name);
+    const same = L0.items.find(i => !i.got && i.name.toLowerCase() === q.name.toLowerCase());
+    if (same) { same.qty = qOf(same) + q.qty; if (!isNaN(pr)) same.price = pr; lastAdded = `${q.name} (now ${same.qty})`; }
+    else { L0.items.push({id: uid(), name: q.name, qty: q.qty, price: isNaN(pr) ? null : pr, got: false}); lastAdded = q.qty > 1 ? `${q.qty}× ${q.name}` : q.name; }
+    msg = ''; save(); render(); $('#i-name').focus();
   };
   const ia = $('#i-add'); if (ia) ia.onclick = addItem;
   ['#i-name', '#i-price'].forEach(q => { const el = $(q); if (el) el.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addItem(); } }; });
@@ -706,14 +729,15 @@ function wireList() {
   document.querySelectorAll('[data-iname]').forEach(c => c.onchange = () => { const i = item(c.dataset.iname); if (i && c.value.trim()) { i.name = c.value.trim(); save(); } });
   document.querySelectorAll('[data-iprice]').forEach(c => c.onchange = () => { const i = item(c.dataset.iprice); if (!i) return; const p = toPence(c.value); i.price = isNaN(p) ? null : p; save(); render(); });
   document.querySelectorAll('[data-idel]').forEach(b => b.onclick = () => { L0.items = L0.items.filter(i => i.id !== b.dataset.idel); save(); render(); });
+  document.querySelectorAll('[data-iqty]').forEach(b => b.onclick = () => { const i = item(b.dataset.iqty); if (i) { i.qty = Math.max(1, qOf(i) + Number(b.dataset.d)); save(); render(); } });
   const un = $('#l-untick'); if (un) un.onclick = () => { L0.items.forEach(i => i.got = false); save(); render(); };
   const lc = $('#l-cat'); if (lc) lc.addEventListener('change', () => { if (lc.value !== '__new') { S.listCat = lc.value; save(); } });
   const sp = $('#l-spend');
   if (sp) sp.onclick = () => {
-    const got = L0.items.filter(i => i.got), amount = got.reduce((a, i) => a + (i.price || 0), 0);
+    const got = L0.items.filter(i => i.got), amount = got.reduce((a, i) => a + (lineOf(i) || 0), 0);
     if (!(amount > 0)) return;
     const cat = catVal('l-cat'); S.listCat = cat;
-    const t = {id: uid(), date: today(), desc: L0.name, amount, type: 'debit', cat, recurring: false, bankId: null, items: got.map(i => ({name: i.name, price: i.price})), estimate: true};
+    const t = {id: uid(), date: today(), desc: L0.name, amount, type: 'debit', cat, recurring: false, bankId: null, items: got.map(i => ({name: i.name, qty: qOf(i), unit: i.price, price: lineOf(i)})), estimate: true};
     S.tx.push(t); L0.items = L0.items.filter(i => !i.got);
     lastSpend = t.id; lastAdded = '';
     msg = `Added ${fmt(amount)} to ${cat} using your estimates. You can edit it with the actual prices.`;
@@ -742,8 +766,14 @@ function wireDraft() {
   bind('#d-cat-new', el => { draft.cat = el.value.trim() || 'Other'; $('#d-catname').textContent = draft.cat; });
   bind('#d-total', el => { const p = toPence(el.value); draft.total = isNaN(p) ? null : p; upd(); });
   document.querySelectorAll('[data-dname]').forEach(el => el.oninput = () => { const l = line(el.dataset.dname); if (l) l.name = el.value; });
+  document.querySelectorAll('[data-dqty]').forEach(el => el.onchange = () => {
+    const l = line(el.dataset.dqty); if (!l) return;
+    const q = Math.max(1, Math.round(Number(el.value) || 1));
+    if (l.unit == null && l.price != null) l.unit = Math.round(l.price / qOf(l));
+    l.qty = q; if (l.unit != null) l.price = l.unit * q; render();
+  });
   document.querySelectorAll('[data-dprice]').forEach(el => {
-    el.oninput = () => { const l = line(el.dataset.dprice); if (!l) return; const p = toPence(el.value); l.price = el.value.trim() === '' || isNaN(p) ? null : p; upd(); };
+    el.oninput = () => { const l = line(el.dataset.dprice); if (!l) return; const p = toPence(el.value); delete l.unit; l.price = el.value.trim() === '' || isNaN(p) ? null : p; upd(); };
     el.onchange = () => render();
   });
   document.querySelectorAll('[data-don]').forEach(el => el.onchange = () => { const l = line(el.dataset.don); if (l) { l.on = el.checked; render(); } });
@@ -757,7 +787,7 @@ function wireDraft() {
     const amount = draftTotal();
     if (!(amount > 0)) { alert('Enter the total you paid.'); return; }
     if (!draft.date) { alert('Choose a date.'); return; }
-    const items = draft.lines.filter(l => l.on && l.name.trim()).map(l => ({name: l.name.trim(), price: l.price}));
+    const items = draft.lines.filter(l => l.on && l.name.trim()).map(l => ({name: l.name.trim(), qty: qOf(l), price: l.price}));
     S.tx.push({id: uid(), date: draft.date, desc: draft.desc.trim() || draft.cat, amount, type: 'debit', cat: draft.cat, recurring: false, bankId: null, items});
     const L0 = curList(), gone = new Set(draft.source === 'list' ? draft.listIds : draft.clear ? draft.matchIds : []);
     L0.items = L0.items.filter(i => !gone.has(i.id));
@@ -810,23 +840,48 @@ async function scanReceipt(file) {
   } finally { if (worker) worker.terminate().catch(() => {}); }
 }
 
+// Reads shop, date, total and item lines from receipt text, including quantities written as
+// "2 x BEANS 1.40", "BEANS x2 1.40", "2 @ £0.70 1.40" (own line or same line) and the same item printed several times.
 function parseReceipt(text) {
   const raw = String(text).split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const price = /(-)?\s*£?\s*(\d{1,4})\s?[.,]\s?(\d{2})\s*(-)?\s*[A-Z*]{0,2}\s*$/;
+  const money = /(-)?\s*£?\s*(\d{1,4})\s?[.,]\s?(\d{2})\s*(-)?\s*[A-Z*]{0,2}\s*$/;
+  const pence = m => (Number(m[2]) * 100 + Number(m[3])) * (m[1] || m[4] ? -1 : 1);
   const isTotal = /\b(total|balance due|amount due|to pay)\b/i, isSub = /sub\s?-?total|savings|saving|discount/i;
   const skip = /\b(change|cash|card|visa|master\s?card|amex|contactless|chip|pin|vat|tax|tendered|payment|paid|auth|merchant|terminal|tel|www|thank|points|balance|refund due|items?\s?sold)\b/i;
-  let total = null, date = null; const lines = [];
+  const at = /(\d{1,3})\s*[@x×]\s*£?\s*(\d{1,4})[.,](\d{2})/i;          // 2 @ £0.70  or  2 x 0.70
+  const weighed = /\d+[.,]\d{2,3}\s*kg\s*@/i;                           // 0.512 kg @ £1.20/kg
+  let total = null, date = null, pendName = ''; const lines = [];
   for (const l of raw) {
+    const named = pendName; pendName = '';
     if (!date) { const m = l.match(/\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})\b/); if (m) { const d = parseDate(m[0]); const [y, mo, dd] = d.split('-').map(Number); if (mo >= 1 && mo <= 12 && dd >= 1 && dd <= 31 && y >= 2000) date = d; } }
-    const m = l.match(price); if (!m) continue;
-    let p = Number(m[2]) * 100 + Number(m[3]); if (m[1] || m[4]) p = -p;
-    const name = l.slice(0, m.index).replace(/[£*:\-\s]+$/, '').trim();
+    const qa = l.match(at), hasLetters = /[a-z]{2}/i.test(l.replace(at, '').replace(money, '').replace(/\b(kg|g|lb|each|ea)\b|\/\s*(kg|lb)/gi, ''));
+    // A "2 @ £0.70  1.40" or "0.512 kg @ £0.90/kg  0.46" line on its own belongs to the item named just above it.
+    if ((qa || weighed.test(l)) && !hasLetters && (named || lines.length)) {
+      if (named) lines.push({id: uid(), name: named.slice(0, 60), qty: 1, unit: null, price: null, on: true});
+      const prev = lines[lines.length - 1], m = l.replace(qa ? qa[0] : '', '').match(money);
+      if (qa) { prev.qty = Math.max(1, +qa[1]); prev.unit = Number(qa[2]) * 100 + Number(qa[3]); }
+      if (m) prev.price = pence(m); else if (qa) prev.price = prev.unit * prev.qty;
+      continue;
+    }
+    const m = l.match(money);
+    if (!m) { if (/[a-z]{3}/i.test(l) && !skip.test(l) && !isTotal.test(l) && l !== raw[0]) pendName = l; continue; }
+    let p = pence(m);
+    let name = l.slice(0, m.index).replace(/[£*:\-\s]+$/, '').trim();
     if (isTotal.test(l) && !isSub.test(l)) { if (p > 0 && (total === null || p > total)) total = p; continue; }
     if (skip.test(l) || /sub\s?-?total/i.test(l)) continue;
+    let qty = 1, unit = null, mm;
+    if ((mm = name.match(at))) { qty = Math.max(1, +mm[1]); unit = Number(mm[2]) * 100 + Number(mm[3]); name = name.replace(mm[0], '').trim(); }
+    else if ((mm = name.match(/^(\d{1,2})\s*[x×*]\s*(?=[a-z])(.+)$/i))) { qty = +mm[1]; name = mm[2]; } // "2 x BEANS"; a bare "12 EGGS" is a pack size
+    else if ((mm = name.match(/^(.+?)\s+[x×*]\s?(\d{1,2})$/i))) { qty = +mm[2]; name = mm[1]; }
+    name = name.replace(/[£*:\-\s]+$/, '').trim();
     if (!/[a-z]{2}/i.test(name)) continue;
-    lines.push({id: uid(), name: name.slice(0, 60), price: p, on: true});
+    if (unit == null && qty > 1 && p > 0) unit = Math.round(p / qty);
+    // The same item printed again on the next line counts as one more.
+    const prev = lines[lines.length - 1];
+    if (prev && qty === 1 && prev.name.toLowerCase() === name.toLowerCase() && p > 0 && (prev.unit ?? prev.price) === p) { prev.qty = qOf(prev) + 1; prev.unit = p; prev.price = p * prev.qty; continue; }
+    lines.push({id: uid(), name: name.slice(0, 60), qty, unit, price: p, on: true});
   }
-  const store = raw.find(l => /[a-z]{3}/i.test(l) && !price.test(l)) || '';
+  const store = raw.find(l => /[a-z]{3}/i.test(l) && !money.test(l)) || '';
   return {store: store.slice(0, 40), date, lines, total};
 }
 
@@ -855,7 +910,7 @@ function exportRows(which) {
   }
   const cat = which.startsWith('cat:') ? which.slice(4) : '';
   const rows = [['Date', 'Description', 'Category', 'Type', 'Amount', 'Matched to bank', 'Repeats monthly', 'Items']];
-  for (const t of tx) if (!cat || t.cat === cat) rows.push([t.date, t.desc, t.cat, t.type === 'credit' ? 'Credit' : 'Debit', (signed(t) / 100).toFixed(2), t.bankId ? 'Yes' : 'No', t.recurring ? 'Yes' : 'No', (t.items || []).map(i => i.name + (i.price != null ? ' ' + (i.price / 100).toFixed(2) : '')).join('; ')]);
+  for (const t of tx) if (!cat || t.cat === cat) rows.push([t.date, t.desc, t.cat, t.type === 'credit' ? 'Credit' : 'Debit', (signed(t) / 100).toFixed(2), t.bankId ? 'Yes' : 'No', t.recurring ? 'Yes' : 'No', (t.items || []).map(i => qtyLabel(i) + i.name + (i.price != null ? ' ' + (i.price / 100).toFixed(2) : '')).join('; ')]);
   return {name: `${base}${cat ? '-' + slug(cat) : ''}.csv`, rows};
 }
 function wireExport() {
@@ -1020,7 +1075,15 @@ function calcOut() {
   };
 }
 
+let rendering = false, renderAgain = false;
 function render() {
+  // A field losing focus while the screen redraws can ask for another redraw; do it straight after.
+  if (rendering) { renderAgain = true; return; }
+  rendering = true;
+  try { draw(); } finally { rendering = false; }
+  if (renderAgain) { renderAgain = false; render(); }
+}
+function draw() {
   const p = period();
   $('#month').textContent = p.label;
   $('#psub').textContent = p.sub || 'Tap to change';

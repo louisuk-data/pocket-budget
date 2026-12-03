@@ -2,10 +2,15 @@
 # Builds the Android app (a thin wrapper around the web files) and writes PocketBudget.apk
 set -euo pipefail
 A=android
-mkdir -p $A/app/src/main/java/uk/pocketbudget/app $A/app/src/main/assets/www $A/app/src/main/res/mipmap-xxxhdpi
-cp index.html app.js style.css sw.js manifest.webmanifest icon-192.png icon-512.png icon-maskable-512.png $A/app/src/main/assets/www/
+mkdir -p $A/app/src/main/java/uk/pocketbudget/app $A/app/src/main/res/mipmap-xxxhdpi .ks
 cp icon-192.png $A/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
-echo "$KS_B64" | base64 -d > $A/app/release.keystore
+# Signing key: created once and kept in the Actions cache so later builds can update the installed app
+if [ ! -f .ks/release.keystore ]; then
+  openssl rand -base64 18 | tr -d '/+=' > .ks/pass.txt
+  keytool -genkeypair -alias pocketbudget -keyalg RSA -keysize 2048 -validity 10000 -keystore .ks/release.keystore -storetype PKCS12 -storepass "$(cat .ks/pass.txt)" -keypass "$(cat .ks/pass.txt)" -dname "CN=Pocket Budget"
+fi
+cp .ks/release.keystore $A/app/release.keystore
+export KS_PASS="$(cat .ks/pass.txt)"
 
 cat > $A/settings.gradle <<'GRADLE_EOF'
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
@@ -19,7 +24,6 @@ plugins { id 'com.android.application' version '8.5.2' apply false }
 GRADLE_EOF
 
 cat > $A/gradle.properties <<'GRADLE_EOF'
-android.useAndroidX=true
 org.gradle.jvmargs=-Xmx2g
 GRADLE_EOF
 
@@ -54,9 +58,7 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
-dependencies {
-    implementation 'androidx.webkit:webkit:1.8.0'
-}
+
 GRADLE_EOF
 
 cat > $A/app/src/main/AndroidManifest.xml <<'XML_EOF'
@@ -94,11 +96,9 @@ import android.webkit.JsResult;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import androidx.webkit.WebViewAssetLoader;
 
 public class MainActivity extends Activity {
     private WebView web;
@@ -115,18 +115,11 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
-                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
-                .build();
         web.setWebViewClient(new WebViewClient() {
-            @Override
-            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-                return loader.shouldInterceptRequest(r.getUrl());
-            }
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
-                if ("appassets.androidplatform.net".equals(u.getHost())) return false;
+                if ("louisuk-data.github.io".equals(u.getHost())) return false;
                 startActivity(new Intent(Intent.ACTION_VIEW, u));
                 return true;
             }
@@ -158,7 +151,7 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        web.loadUrl("https://appassets.androidplatform.net/assets/www/index.html");
+        web.loadUrl("https://louisuk-data.github.io/pocket-budget/");
     }
 
     @Override

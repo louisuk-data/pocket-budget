@@ -16,9 +16,10 @@ let tab = 'budget';
 let entryType = 'debit';
 let msg = '';
 
+function defCalc() { return {salary: '', period: 'year', region: 'rUK', code: '1257L', pension: '', pmethod: 'net', plan: 'none', pgl: false, extras: []}; }
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.tx) return s; } catch (e) {}
-  return {tx: [], budgets: {}, bank: []};
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.tx) { s.calc = Object.assign(defCalc(), s.calc || {}); return s; } } catch (e) {}
+  return {tx: [], budgets: {}, bank: [], calc: defCalc()};
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { msg = 'Could not save: storage is full or blocked.'; } }
 
@@ -105,7 +106,7 @@ function budgetView() {
   const inc = tx.filter(t => t.type === 'credit').reduce((a, t) => a + t.amount, 0);
   const out = tx.filter(t => t.type === 'debit').reduce((a, t) => a + t.amount, 0);
   const net = inc - out;
-  let h = `<div class="card"><div class="sum"><div><b class="good">${fmt(inc)}</b><span>Money in</span></div><div><b class="bad">${fmt(out)}</b><span>Money out</span></div><div><b class="${net < 0 ? 'bad' : 'good'}">${fmt(net)}</b><span>Left</span></div></div></div>`;
+  let h = `<div class="hero"><small>Left this month</small><div class="big">${fmt(net)}</div><div class="trio"><div><b>${fmt(inc)}</b><span>Money in</span></div><div><b>${fmt(out)}</b><span>Money out</span></div><div><b>${inc ? Math.max(0, Math.round(net / inc * 100)) : 0}%</b><span>Kept</span></div></div></div>`;
   h += '<div class="card"><h2>Spending by category</h2>';
   const spend = {};
   tx.filter(t => t.type === 'debit').forEach(t => spend[t.cat] = (spend[t.cat] || 0) + t.amount);
@@ -161,19 +162,119 @@ function recView() {
 }
 
 function setView() {
-  return `<div class="card"><h2>Backup</h2><p style="margin:0 0 10px;color:var(--muted)">Your data lives only on this phone. Save a backup now and then.</p><div class="acts"><button class="btn" id="export">Save backup</button></div><label style="margin-top:12px">Restore from backup<input type="file" id="restore" accept=".json,application/json"></label>${msg ? `<p class="warn">${esc(msg)}</p>` : ''}</div>
+  return `<div class="card"><h2>Backup</h2><p style="margin:0 0 10px;color:var(--muted)">Your data lives only on this phone. Save a backup now and then.</p><div class="acts"><button class="btn" id="export">Save backup</button></div><div class="acts"><button class="btn alt sm" id="copybk">Copy backup text</button></div><label style="margin-top:12px">Restore from backup file<input type="file" id="restore" accept=".json,application/json"></label><label>Or paste backup text<textarea id="pastebk" rows="3" placeholder="Paste backup text here"></textarea></label><button class="btn alt sm" id="pasterestore">Restore from text</button>${msg ? `<p class="warn">${esc(msg)}</p>` : ''}</div>
   <div class="card"><h2>Danger zone</h2><button class="btn alt" id="wipe">Delete all data</button></div>
   <div class="card"><h2>Live bank connection</h2><p style="margin:0;color:var(--muted)">Not switched on yet. Statement import works now. A live feed needs a small free server to hold your bank keys safely, which is the next step.</p></div>`;
+}
+
+
+/* ---------- take-home calculator (UK 2026/27) ---------- */
+const OPT = (list, cur) => list.map(([v, l]) => `<option value="${v}" ${String(cur) === v ? 'selected' : ''}>${esc(l)}</option>`).join('');
+const num = v => { const x = parseFloat(String(v).replace(/[£,\s]/g, '')); return isNaN(x) ? 0 : x; };
+const EVERY = {month: 12, week: 52, year: 1};
+const SL_THRESH = {'1': 26900, '2': 29385, '4': 33795, '5': 25000};
+
+function takeHome(c) {
+  let G = num(c.salary) * (EVERY[c.period] || 1);
+  if (G <= 0) return null;
+  const pen = G * num(c.pension) / 100;
+  let sac = 0, netpay = 0, ras = 0;
+  if (c.pmethod === 'sacrifice') sac = pen; else if (c.pmethod === 'net') netpay = pen; else ras = pen;
+  let preX = 0, postX = 0;
+  for (const e of c.extras) { const a = num(e.amount) * (EVERY[e.every] || 1); if (e.pre) preX += a; else postX += a; }
+  const niBase = Math.max(0, G - sac - preX);
+  const income = Math.max(0, G - sac - netpay - preX);
+  let PA = 12570, flat = null, taper = true, note = '';
+  const code = String(c.code || '').trim().toUpperCase();
+  let m;
+  if (!code || code === '1257L') { /* standard */ }
+  else if ((m = code.match(/^(\d{1,4})L$/))) { PA = +m[1] * 10; taper = false; }
+  else if (code === '0T') { PA = 0; taper = false; }
+  else if (code === 'BR') { flat = 0.20; taper = false; }
+  else if (code === 'D0') { flat = 0.40; taper = false; }
+  else if (code === 'D1') { flat = 0.45; taper = false; }
+  else note = 'Tax code not recognised, so the standard allowance is used.';
+  if (taper && income > 100000) PA = Math.max(0, 12570 - (income - 100000) / 2);
+  const taxable = Math.max(0, income - PA);
+  const bands = c.region === 'scot'
+    ? [[3967, .19], [16956, .20], [31092, .21], [62430, .42], [125140, .45], [Infinity, .48]]
+    : [[37700, .20], [125140, .40], [Infinity, .45]];
+  let tax = 0;
+  if (flat !== null) tax = income * flat;
+  else { let lo = 0; for (const [hi, r] of bands) { if (taxable > lo) tax += (Math.min(taxable, hi) - lo) * r; lo = hi; } }
+  const ni = Math.max(0, Math.min(niBase, 50270) - 12570) * .08 + Math.max(0, niBase - 50270) * .02;
+  let sl = 0;
+  if (SL_THRESH[c.plan]) sl += Math.max(0, niBase - SL_THRESH[c.plan]) * .09;
+  if (c.pgl) sl += Math.max(0, niBase - 21000) * .06;
+  const penCost = sac + netpay + ras * 0.8;
+  const net = G - tax - ni - sl - penCost - preX - postX;
+  return {G, tax, ni, sl, penCost, other: preX + postX, net, note, rate: (tax + ni) / G};
+}
+
+function calcView() {
+  const c = S.calc;
+  const ex = c.extras.map(e => `<div class="row"><div class="l"><div>${esc(e.name || 'Deduction')}</div><small>${fmt(Math.round(num(e.amount) * 100))} ${e.every}${e.pre ? ' · before tax' : ' · after tax'}</small></div><button class="btn alt sm" data-xdel="${e.id}">Remove</button></div>`).join('');
+  return `<div class="card"><h2>Your pay</h2>
+  <div class="grid2"><label>Gross pay (£)<input data-c="salary" inputmode="decimal" placeholder="e.g. 45000" value="${esc(c.salary)}"></label>
+  <label>Per<select data-c="period">${OPT([['year', 'Year'], ['month', 'Month'], ['week', 'Week']], c.period)}</select></label></div>
+  <div class="grid2"><label>Where you pay tax<select data-c="region">${OPT([['rUK', 'England, Wales, N. Ireland'], ['scot', 'Scotland']], c.region)}</select></label>
+  <label>Tax code<input data-c="code" value="${esc(c.code)}" autocapitalize="characters"></label></div></div>
+  <div class="card"><h2>Deductions</h2>
+  <div class="grid2"><label>Pension (% of pay)<input data-c="pension" inputmode="decimal" placeholder="e.g. 5" value="${esc(c.pension)}"></label>
+  <label>Pension type<select data-c="pmethod">${OPT([['net', 'Before tax (net pay)'], ['sacrifice', 'Salary sacrifice'], ['ras', 'After tax (relief at source)']], c.pmethod)}</select></label></div>
+  <label>Student loan<select data-c="plan">${OPT([['none', 'None'], ['1', 'Plan 1'], ['2', 'Plan 2'], ['4', 'Plan 4'], ['5', 'Plan 5']], c.plan)}</select></label>
+  <label class="check"><input type="checkbox" data-c="pgl" ${c.pgl ? 'checked' : ''}> Postgraduate loan</label>
+  <h2 style="margin-top:16px">Other deductions</h2>${ex || '<div class="empty" style="padding:8px 0">None added. Add things like cycle to work, union fees or health cover.</div>'}
+  <div class="grid2" style="margin-top:10px"><label>Name<input id="x-name" placeholder="e.g. Cycle to work"></label><label>Amount (£)<input id="x-amt" inputmode="decimal" placeholder="0.00"></label></div>
+  <div class="grid2"><label>Taken<select id="x-every">${OPT([['month', 'Monthly'], ['week', 'Weekly'], ['year', 'Yearly']], 'month')}</select></label>
+  <label class="check" style="margin-top:22px"><input type="checkbox" id="x-pre"> Before tax</label></div>
+  <button class="btn alt" id="x-add" style="width:100%">Add deduction</button></div>
+  <div id="calcOut"></div>`;
+}
+
+function calcOut() {
+  const el = $('#calcOut'); if (!el) return;
+  const r = takeHome(S.calc);
+  if (!r) { el.innerHTML = '<div class="card"><div class="empty">Enter your gross pay to see your take-home.</div></div>'; return; }
+  const p = x => fmt(Math.round(x * 100));
+  const parts = [['Take-home', r.net, 'var(--c1)'], ['Income tax', r.tax, 'var(--c2)'], ['National Insurance', r.ni, 'var(--c3)'], ['Student loan', r.sl, 'var(--c4)'], ['Pension', r.penCost, 'var(--c5)'], ['Other deductions', r.other, 'var(--c6)']].filter(x => x[1] > 0.005 || x[0] === 'Take-home');
+  const C = 2 * Math.PI * 54; let acc = 0;
+  const segs = parts.map(([n, v, col]) => { const len = Math.max(0, v) / r.G * C; const s = `<circle cx="70" cy="70" r="54" fill="none" stroke="${col}" stroke-width="18" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-acc}" transform="rotate(-90 70 70)"/>`; acc += len; return s; }).join('');
+  el.innerHTML = `<div class="hero"><small>Take-home pay</small><div class="big">${p(r.net / 12)}<span style="font-size:16px;font-weight:500"> / month</span></div>
+  <div class="trio"><div><b>${p(r.net)}</b><span>Per year</span></div><div><b>${p(r.net / 52)}</b><span>Per week</span></div><div><b>${Math.round(r.rate * 100)}%</b><span>Tax and NI</span></div></div></div>
+  <div class="card"><h2>Where your pay goes</h2><div class="donut"><svg viewBox="0 0 140 140" role="img" aria-label="Pay breakdown"><circle cx="70" cy="70" r="54" fill="none" stroke="var(--field)" stroke-width="18"/>${segs}</svg>
+  <div class="legend">${parts.map(([n, v, col]) => `<div><i style="background:${col}"></i>${n}<b>${p(v)}</b></div>`).join('')}</div></div>
+  ${r.note ? `<p class="note warn">${esc(r.note)}</p>` : ''}
+  <p class="note">Yearly figures. Based on 2026/27 UK rates. An estimate, not payroll advice. Check your payslip.</p></div>
+  <button class="btn" id="to-budget">Add ${p(r.net / 12)} a month to my budget</button>`;
+  $('#to-budget').onclick = () => {
+    const amount = Math.round(r.net / 12 * 100);
+    S.tx.push({id: uid(), date: `${ym}-28`, desc: 'Salary (take-home)', amount, type: 'credit', cat: 'Income', recurring: true, bankId: null});
+    autoMatch(); save(); tab = 'tx'; render();
+  };
 }
 
 function render() {
   $('#month').textContent = monthName(ym);
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  $('#view').innerHTML = {budget: budgetView, tx: txView, rec: recView, set: setView}[tab]();
+  $('#view').innerHTML = {budget: budgetView, tx: txView, calc: calcView, rec: recView, set: setView}[tab]();
   wire();
+  calcOut();
 }
 
 function wire() {
+  document.querySelectorAll('[data-c]').forEach(el => {
+    const h = () => { S.calc[el.dataset.c] = el.type === 'checkbox' ? el.checked : el.value; save(); calcOut(); };
+    el.addEventListener('input', h); el.addEventListener('change', h);
+  });
+  const xa = $('#x-add');
+  if (xa) xa.onclick = () => {
+    const amt = num($('#x-amt').value);
+    if (amt <= 0) { alert('Enter an amount.'); return; }
+    S.calc.extras.push({id: uid(), name: $('#x-name').value.trim(), amount: amt, every: $('#x-every').value, pre: $('#x-pre').checked});
+    save(); render();
+  };
+  document.querySelectorAll('[data-xdel]').forEach(b => b.onclick = () => { S.calc.extras = S.calc.extras.filter(e => e.id !== b.dataset.xdel); save(); render(); });
   document.querySelectorAll('[data-bud]').forEach(i => i.onchange = () => {
     const p = toPence(i.value); if (isNaN(p) || p <= 0) delete S.budgets[i.dataset.bud]; else S.budgets[i.dataset.bud] = p;
     save(); render();
@@ -220,14 +321,18 @@ function wire() {
     a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], {type: 'application/json'}));
     a.download = `pocket-budget-${today()}.json`; a.click();
   };
+  const cb = $('#copybk');
+  if (cb) cb.onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(S)); msg = 'Backup copied. Paste it somewhere safe.'; } catch (e) { msg = 'Could not copy. Use Save backup instead.'; } render(); };
+  const pr = $('#pasterestore');
+  if (pr) pr.onclick = () => { try { const d = JSON.parse($('#pastebk').value); if (!d.tx) throw 0; S = {tx: d.tx, budgets: d.budgets || {}, bank: d.bank || [], calc: Object.assign(defCalc(), d.calc || {})}; save(); msg = 'Backup restored.'; } catch (e) { msg = 'That text is not a Pocket Budget backup.'; } render(); };
   const rs = $('#restore');
   if (rs) rs.onchange = async () => {
-    try { const d = JSON.parse(await rs.files[0].text()); if (!d.tx) throw 0; S = {tx: d.tx, budgets: d.budgets || {}, bank: d.bank || []}; save(); msg = 'Backup restored.'; }
+    try { const d = JSON.parse(await rs.files[0].text()); if (!d.tx) throw 0; S = {tx: d.tx, budgets: d.budgets || {}, bank: d.bank || [], calc: Object.assign(defCalc(), d.calc || {})}; save(); msg = 'Backup restored.'; }
     catch (e) { msg = 'That file is not a Pocket Budget backup.'; }
     render();
   };
   const wipe = $('#wipe');
-  if (wipe) wipe.onclick = () => { if (confirm('Delete everything on this phone? This cannot be undone.')) { S = {tx: [], budgets: {}, bank: []}; save(); render(); } };
+  if (wipe) wipe.onclick = () => { if (confirm('Delete everything on this phone? This cannot be undone.')) { S = {tx: [], budgets: {}, bank: [], calc: defCalc()}; save(); render(); } };
 }
 
 $('#prev').onclick = () => { msg = ''; shiftMonth(-1); };

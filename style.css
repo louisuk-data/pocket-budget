@@ -75,3 +75,28 @@ label.check input{width:20px;height:20px;margin:0;accent-color:var(--accent)}
 .legend b{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}
 .note{color:var(--muted);font-size:12.5px;margin:10px 0 0}
 .btn:disabled{opacity:.5;cursor:default}
+
+.ptitle{width:auto;height:auto;border-radius:14px;background:none;border:0;padding:4px 8px;display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;color:var(--ink)}
+.ptitle small{font:500 11px Inter,sans-serif;color:var(--muted)}
+.ptitle[aria-expanded=true] small{color:var(--accent)}
+nav button span{white-space:nowrap}
+.catbtn{background:none;border:0;padding:0;margin:0;color:var(--ink);font:inherit;text-align:left;cursor:pointer;flex:1;min-width:0}
+.catbtn span{display:flex;align-items:center;gap:6px}
+.caret{display:inline-block;width:7px;height:7px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg) translateY(-2px);transition:transform .15s}
+.caret.up{transform:rotate(-135deg) translateY(-1px)}
+.drill{margin-top:10px;padding:4px 12px 8px;background:var(--field);border-radius:14px}
+.drill .mh{display:flex;justify-content:space-between;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;padding:10px 0 2px}
+.drill .row{padding:8px 0}
+.row.editing{background:var(--tint);margin:6px -10px;padding:12px 10px;border-radius:14px;border-top:0}
+.additem{display:grid;grid-template-columns:1fr 88px auto;gap:8px;align-items:center}
+.row.item{gap:8px;padding:7px 0}
+.row.item input[type=checkbox]{width:22px;height:22px;flex:none;accent-color:var(--accent);margin:0}
+.row.item .iname{flex:1;min-width:0;padding:8px 10px}
+.row.item .iname.done{text-decoration:line-through;color:var(--muted)}
+.row.item .iprice{width:84px;flex:none;text-align:right;padding:8px 10px}
+.iprice.need{border-color:var(--warn)}
+.x{background:none;border:0;color:var(--muted);font-size:15px;width:30px;height:30px;border-radius:8px;cursor:pointer;flex:none}
+.totalbox{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:end;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.totalbox small{display:block;color:var(--muted);font-size:12.5px}.totalbox b{font-size:20px;font-variant-numeric:tabular-nums}
+@media(max-width:380px){nav button{font-size:10px}nav svg{width:20px;height:20px}}
+.btn.sm{white-space:nowrap}

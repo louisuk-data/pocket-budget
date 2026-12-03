@@ -36,8 +36,8 @@ android {
         applicationId 'uk.pocketbudget.app'
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName '1.1'
     }
     signingConfigs {
         release {
@@ -79,6 +79,11 @@ cat > $A/app/src/main/AndroidManifest.xml <<'XML_EOF'
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <provider
+            android:name=".ReceiptProvider"
+            android:authorities="uk.pocketbudget.app.receipt"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
 XML_EOF
@@ -88,10 +93,13 @@ package uk.pocketbudget.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
+import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -99,10 +107,32 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
+    private static final int PICK = 1, SAVE = 2;
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
+    private Uri camUri;
+    private String pendingText;
+
+    // Lets the web app save exports and backups: Android asks where to put the file.
+    public class Bridge {
+        @JavascriptInterface
+        public void saveFile(final String name, final String mime, final String text) {
+            runOnUiThread(() -> {
+                pendingText = text;
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType(mime == null || mime.isEmpty() ? "text/plain" : mime);
+                i.putExtra(Intent.EXTRA_TITLE, name);
+                try { startActivityForResult(i, SAVE); }
+                catch (Exception e) { pendingText = null; Toast.makeText(MainActivity.this, "Could not open the save screen", Toast.LENGTH_LONG).show(); }
+            });
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -115,6 +145,7 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        web.addJavascriptInterface(new Bridge(), "PocketBudgetAndroid");
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -144,10 +175,32 @@ public class MainActivity extends Activity {
             public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = cb;
-                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                startActivityForResult(Intent.createChooser(i, "Choose a file"), 1);
+                camUri = null;
+                boolean image = false;
+                for (String t : p.getAcceptTypes()) if (t != null && t.startsWith("image")) image = true;
+                Intent camera = null;
+                if (image) {
+                    ReceiptProvider.file(MainActivity.this).delete();
+                    camUri = Uri.parse("content://" + ReceiptProvider.AUTH + "/receipt.jpg");
+                    camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                    camera.putExtra(MediaStore.EXTRA_OUTPUT, camUri);
+                    camera.setClipData(ClipData.newRawUri("receipt", camUri));
+                    camera.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                }
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType(image ? "image/*" : "*/*");
+                Intent go;
+                if (camera != null && p.isCaptureEnabled()) go = camera;
+                else {
+                    go = Intent.createChooser(pick, image ? "Receipt photo" : "Choose a file");
+                    if (camera != null) go.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{camera});
+                }
+                try { startActivityForResult(go, PICK); }
+                catch (Exception e) {
+                    try { startActivityForResult(Intent.createChooser(pick, "Choose a file"), PICK); }
+                    catch (Exception e2) { fileCallback.onReceiveValue(null); fileCallback = null; }
+                }
                 return true;
             }
         });
@@ -157,13 +210,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == 1 && fileCallback != null) {
+        if (requestCode == PICK && fileCallback != null) {
             Uri[] result = null;
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                result = new Uri[]{data.getData()};
+            if (resultCode == RESULT_OK) {
+                if (data != null && data.getData() != null) result = new Uri[]{data.getData()};
+                else if (camUri != null && ReceiptProvider.file(this).length() > 0) result = new Uri[]{camUri};
             }
             fileCallback.onReceiveValue(result);
             fileCallback = null;
+        }
+        if (requestCode == SAVE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && pendingText != null) {
+                try (OutputStream o = getContentResolver().openOutputStream(data.getData())) {
+                    o.write(pendingText.getBytes(StandardCharsets.UTF_8));
+                    Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    Toast.makeText(this, "Could not save the file", Toast.LENGTH_LONG).show();
+                }
+            }
+            pendingText = null;
         }
     }
 
@@ -171,6 +236,49 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (web.canGoBack()) web.goBack(); else super.onBackPressed();
     }
+}
+JAVA_EOF
+
+# Holds the camera photo of a receipt in the app's private cache so the camera app can write it.
+cat > $A/app/src/main/java/uk/pocketbudget/app/ReceiptProvider.java <<'JAVA_EOF'
+package uk.pocketbudget.app;
+
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
+import java.io.File;
+import java.io.FileNotFoundException;
+
+public class ReceiptProvider extends ContentProvider {
+    static final String AUTH = "uk.pocketbudget.app.receipt";
+    static File file(Context c) { return new File(c.getCacheDir(), "receipt.jpg"); }
+
+    @Override public boolean onCreate() { return true; }
+    @Override public String getType(Uri uri) { return "image/jpeg"; }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        int m = mode.contains("w")
+                ? ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_TRUNCATE
+                : ParcelFileDescriptor.MODE_READ_ONLY;
+        return ParcelFileDescriptor.open(file(getContext()), m);
+    }
+
+    @Override
+    public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
+        MatrixCursor c = new MatrixCursor(new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
+        c.addRow(new Object[]{"receipt.jpg", file(getContext()).length()});
+        return c;
+    }
+
+    @Override public Uri insert(Uri uri, ContentValues values) { return null; }
+    @Override public int delete(Uri uri, String selection, String[] args) { return 0; }
+    @Override public int update(Uri uri, ContentValues values, String selection, String[] args) { return 0; }
 }
 JAVA_EOF
 

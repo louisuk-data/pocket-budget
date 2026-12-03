@@ -15,11 +15,20 @@ let ym = today().slice(0, 7);
 let tab = 'budget';
 let entryType = 'debit';
 let msg = '';
+let pkind = 'month', bucketId = '', range = {from: '', to: ''}, periodOpen = false; // what the header is showing
+let editId = '', openCat = '';
+let draft = null, ocr = null; // purchase waiting to be confirmed; receipt being read
 
 function defCalc() { return {salary: '', period: 'year', region: 'rUK', code: '1257L', pension: '', pmethod: 'net', plan: 'none', pgl: false, extras: []}; }
+function normalize(d) {
+  d = d || {};
+  const lists = Array.isArray(d.lists) && d.lists.length ? d.lists : [{id: uid(), name: 'Shopping list', items: []}];
+  return {tx: d.tx || [], budgets: d.budgets || {}, bank: d.bank || [], calc: Object.assign(defCalc(), d.calc || {}),
+    buckets: d.buckets || [], lists, listId: lists.some(l => l.id === d.listId) ? d.listId : lists[0].id};
+}
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.tx) { s.calc = Object.assign(defCalc(), s.calc || {}); return s; } } catch (e) {}
-  return {tx: [], budgets: {}, bank: [], calc: defCalc()};
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.tx) return normalize(s); } catch (e) {}
+  return normalize({});
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { msg = 'Could not save: storage is full or blocked.'; } }
 
@@ -82,14 +91,30 @@ async function syncBank() {
 const ago = iso => { if (!iso) return 'never'; const m = Math.round((Date.now() - new Date(iso)) / 6e4); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(iso).toLocaleDateString('en-GB'); };
 const ukDate = iso => iso ? new Date(iso).toLocaleDateString('en-GB') : '';
 
-function shiftMonth(n) {
-  const [y, m] = ym.split('-').map(Number);
-  const d = new Date(y, m - 1 + n, 1);
-  ym = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
-  render();
-}
 const monthName = s => new Date(s + '-01T12:00:00').toLocaleDateString('en-GB', {month: 'long', year: 'numeric'});
-const inMonth = d => d && d.slice(0, 7) === ym;
+const shortMonth = s => new Date(s + '-01T12:00:00').toLocaleDateString('en-GB', {month: 'short', year: 'numeric'});
+const ukd = d => d ? `${d.slice(8)}/${d.slice(5, 7)}/${d.slice(2, 4)}` : '';
+const addDays = (d, n) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; };
+const addMonths = (d, n) => { // same day next month, clamped to month end
+  const [y, m, dd] = d.split('-').map(Number); const last = new Date(y, m - 1 + n + 1, 0).getDate();
+  const x = new Date(y, m - 1 + n, Math.min(dd, last)); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+};
+const sortedBuckets = () => [...S.buckets].sort((a, b) => a.from < b.from ? -1 : 1);
+// The span of dates every tab is showing: a calendar month, one of your buckets, or a free date range.
+function period() {
+  if (pkind === 'bucket') { const b = S.buckets.find(x => x.id === bucketId); if (b) return {kind: 'bucket', from: b.from, to: b.to, label: b.name, sub: `${ukd(b.from)} – ${ukd(b.to)}`}; }
+  if (pkind === 'range' && range.from && range.to) return {kind: 'range', from: range.from, to: range.to, label: `${ukd(range.from)} – ${ukd(range.to)}`, sub: 'Date range'};
+  const [y, m] = ym.split('-').map(Number);
+  return {kind: 'month', from: `${ym}-01`, to: `${ym}-${pad(new Date(y, m, 0).getDate())}`, label: monthName(ym), sub: ''};
+}
+const inMonth = d => { const p = period(); return !!d && d >= p.from && d <= p.to; }; // "in the period being shown"
+function shiftPeriod(n) {
+  const p = period();
+  if (p.kind === 'bucket') { const bs = sortedBuckets(); const i = bs.findIndex(b => b.id === bucketId) + n; if (bs[i]) bucketId = bs[i].id; }
+  else if (p.kind === 'range') { const len = dayDiff(p.from, p.to) + 1; range = {from: addDays(p.from, n * len), to: addDays(p.to, n * len)}; }
+  else { const [y, m] = ym.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); ym = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; }
+  editId = ''; render();
+}
 const cats = () => [...new Set([...DEFAULT_CATS, ...Object.keys(S.budgets), ...S.tx.map(t => t.cat)])].filter(Boolean);
 const dayDiff = (a, b) => Math.abs((new Date(a + 'T12:00:00') - new Date(b + 'T12:00:00')) / 864e5);
 
@@ -165,45 +190,118 @@ function importCSV(text) {
 }
 
 /* ---------- views ---------- */
+function catField(id, cur) {
+  return `<select id="${id}" data-catsel>${cats().map(c => `<option ${c === cur ? 'selected' : ''}>${esc(c)}</option>`).join('')}<option value="__new">+ New category…</option></select><input id="${id}-new" placeholder="New category name" hidden style="margin-top:6px">`;
+}
+const catVal = id => { const v = $('#' + id).value; return v === '__new' ? ($('#' + id + '-new').value.trim() || 'Other') : v; };
+const signed = t => t.type === 'credit' ? t.amount : -t.amount;
+const byDateDesc = (a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0;
+
 function budgetView() {
+  const p = period(), free = p.kind === 'range';
   const tx = S.tx.filter(t => inMonth(t.date));
-  const inc = tx.filter(t => t.type === 'credit').reduce((a, t) => a + t.amount, 0);
-  const out = tx.filter(t => t.type === 'debit').reduce((a, t) => a + t.amount, 0);
-  const net = inc - out;
-  let h = `<div class="hero"><small>Left this month</small><div class="big">${fmt(net)}</div><div class="trio"><div><b>${fmt(inc)}</b><span>Money in</span></div><div><b>${fmt(out)}</b><span>Money out</span></div><div><b>${inc ? Math.max(0, Math.round(net / inc * 100)) : 0}%</b><span>Kept</span></div></div></div>`;
-  h += '<div class="card"><h2>Spending by category</h2>';
+  const inc = tx.filter(t => t.type === 'credit' && t.cat === 'Income').reduce((a, t) => a + t.amount, 0);
   const spend = {};
-  tx.filter(t => t.type === 'debit').forEach(t => spend[t.cat] = (spend[t.cat] || 0) + t.amount);
-  const list = cats().filter(c => c !== 'Income');
+  tx.filter(t => t.cat !== 'Income').forEach(t => spend[t.cat] = (spend[t.cat] || 0) - signed(t)); // refunds reduce spend
+  const out = Object.values(spend).reduce((a, v) => a + v, 0);
+  const net = inc - out;
+  let h = `<div class="hero"><small>Left ${p.kind === 'month' ? 'this month' : 'this period'}</small><div class="big">${fmt(net)}</div><div class="trio"><div><b>${fmt(inc)}</b><span>Money in</span></div><div><b>${fmt(out)}</b><span>Money out</span></div><div><b>${inc ? Math.max(0, Math.round(net / inc * 100)) : 0}%</b><span>Kept</span></div></div></div>`;
+  h += `<div class="card"><h2>Spending by category</h2><p class="note" style="margin:-6px 0 8px">Tap a category to see what went into it.</p>`;
+  const list = cats().filter(c => c !== 'Income' && (!free || spend[c]));
+  if (!list.length) h += '<div class="empty">No spending in these dates.</div>';
   for (const c of list) {
-    const b = S.budgets[c] || 0, s = spend[c] || 0;
-    const pct = b ? Math.min(100, Math.round(s / b * 100)) : (s ? 100 : 0);
-    h += `<div class="row" style="display:block"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div>${esc(c)}<small>${fmt(s)} spent${b ? ' of ' + fmt(b) : ''}</small></div><input class="budin" data-bud="${esc(c)}" inputmode="decimal" placeholder="Budget" value="${b ? (b / 100).toFixed(2) : ''}" aria-label="Monthly budget for ${esc(c)}"></div><div class="bar"><i class="${b && s > b ? 'over' : ''}" style="width:${pct}%"></i></div></div>`;
+    const bud = free ? 0 : S.budgets[c] || 0, sp = spend[c] || 0, open = openCat === c;
+    const pct = bud ? Math.min(100, Math.max(0, Math.round(sp / bud * 100))) : (sp > 0 ? 100 : 0);
+    h += `<div class="row" style="display:block"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <button class="catbtn" data-opencat="${esc(c)}" aria-expanded="${open}"><span>${esc(c)}<i class="caret ${open ? 'up' : ''}"></i></span><small>${fmt(sp)} spent${bud ? ' of ' + fmt(bud) : ''}</small></button>
+      ${free ? '' : `<input class="budin" data-bud="${esc(c)}" inputmode="decimal" placeholder="Budget" value="${bud ? (bud / 100).toFixed(2) : ''}" aria-label="Budget for ${esc(c)}">`}</div>
+      <div class="bar"><i class="${bud && sp > bud ? 'over' : ''}" style="width:${pct}%"></i></div>${open ? drill(c, tx) : ''}</div>`;
   }
   h += '</div>';
-  const prev = new Date(ym.split('-')[0], ym.split('-')[1] - 2, 1);
-  const pym = `${prev.getFullYear()}-${pad(prev.getMonth() + 1)}`;
-  const nRec = S.tx.filter(t => t.recurring && t.date.slice(0, 7) === pym).length;
-  h += `<div class="card"><h2>Monthly routine</h2><p style="margin:0 0 10px;color:var(--muted)">Copy last month's repeating items (rent, bills, pay) into this month.</p><button class="btn" id="copy">Copy ${nRec} repeating item${nRec === 1 ? '' : 's'} from last month</button></div>`;
+  h += `<div class="card"><h2>Export</h2><p class="note" style="margin:0 0 8px">Spreadsheet files (CSV) for ${esc(p.label)}.</p><div class="acts"><button class="btn alt sm" data-exp="all">All entries</button><button class="btn alt sm" data-exp="summary">Totals by month and category</button></div>${msg && tab === 'budget' ? `<p class="warn">${esc(msg)}</p>` : ''}</div>`;
+  if (p.kind === 'month') {
+    const prev = new Date(ym.split('-')[0], ym.split('-')[1] - 2, 1);
+    const pym = `${prev.getFullYear()}-${pad(prev.getMonth() + 1)}`;
+    const nRec = S.tx.filter(t => t.recurring && t.date.slice(0, 7) === pym).length;
+    h += `<div class="card"><h2>Monthly routine</h2><p style="margin:0 0 10px;color:var(--muted)">Copy last month's repeating items (rent, bills, pay) into this month.</p><button class="btn" id="copy">Copy ${nRec} repeating item${nRec === 1 ? '' : 's'} from last month</button></div>`;
+  }
   return h;
 }
 
+// Entries in one category, grouped by calendar month.
+function drill(c, tx) {
+  const items = tx.filter(t => t.cat === c).sort(byDateDesc);
+  if (!items.length) return '<div class="drill"><div class="empty" style="padding:10px 0">Nothing in this category yet.</div></div>';
+  const months = {};
+  items.forEach(t => (months[t.date.slice(0, 7)] = months[t.date.slice(0, 7)] || []).push(t));
+  let h = '<div class="drill">';
+  for (const [m, ts] of Object.entries(months)) {
+    const tot = -ts.reduce((a, t) => a + signed(t), 0);
+    h += `<div class="mh"><span>${monthName(m)}</span><b>${fmt(tot)}</b></div>`;
+    for (const t of ts) h += `<div class="row"><div class="l"><div>${esc(t.desc || t.cat)}</div><small>${ukd(t.date)}${t.items && t.items.length ? ' · ' + t.items.length + ' items' : ''}</small></div><div style="display:flex;align-items:center;gap:8px"><span class="amt ${t.type === 'credit' ? 'good' : ''}">${t.type === 'credit' ? '+' : '−'}${fmt(t.amount)}</span><button class="btn alt sm" data-edit="${t.id}">Edit</button></div></div>`;
+  }
+  return h + `<div class="acts"><button class="btn alt sm" data-exp="cat:${esc(c)}">Export ${esc(c)}</button></div></div>`;
+}
+
+let editType = 'debit';
+function editRow(t) {
+  return `<div class="row editing" style="display:block" id="edit-row"><h2 style="margin:4px 0 10px">Edit entry</h2>
+  <div class="seg"><button data-etype="debit" class="${editType === 'debit' ? 'on' : ''}">Debit (out)</button><button data-etype="credit" class="${editType === 'credit' ? 'on' : ''}">Credit (in)</button></div>
+  <div class="grid2"><label>Amount (£)<input id="e-amt" inputmode="decimal" value="${(t.amount / 100).toFixed(2)}"></label><label>Date<input id="e-date" type="date" value="${t.date}"></label></div>
+  <label>Description<input id="e-desc" value="${esc(t.desc)}"></label>
+  <label>Category${catField('e-cat', t.cat)}</label>
+  <label class="check"><input id="e-rec" type="checkbox" ${t.recurring ? 'checked' : ''}> Repeats every month</label>
+  ${t.items && t.items.length ? `<p class="note">Items: ${t.items.map(i => esc(i.name) + (i.price != null ? ' ' + fmt(i.price) : '')).join(', ')}</p>` : ''}
+  <div class="acts"><button class="btn sm" data-esave="${t.id}">Save</button><button class="btn alt sm" data-ecancel>Cancel</button><button class="btn alt sm" data-del="${t.id}" style="margin-left:auto">Delete</button></div></div>`;
+}
+
 function txView() {
-  const catOpts = cats().map(c => `<option>${esc(c)}</option>`).join('');
+  const p = period();
   let h = `<div class="card"><h2>Add entry</h2>
   <div class="seg"><button data-type="debit" class="${entryType === 'debit' ? 'on' : ''}">Debit (out)</button><button data-type="credit" class="${entryType === 'credit' ? 'on' : ''}">Credit (in)</button></div>
-  <div class="grid2"><label>Amount (£)<input id="f-amt" inputmode="decimal" placeholder="0.00"></label><label>Date<input id="f-date" type="date" value="${inMonth(today()) ? today() : ym + '-01'}"></label></div>
+  <div class="grid2"><label>Amount (£)<input id="f-amt" inputmode="decimal" placeholder="0.00"></label><label>Date<input id="f-date" type="date" value="${inMonth(today()) ? today() : p.from}"></label></div>
   <label>Description<input id="f-desc" placeholder="e.g. Rent, Tesco, Salary"></label>
-  <label>Category<select id="f-cat">${catOpts}</select></label>
+  <label>Category${catField('f-cat', entryType === 'credit' ? 'Income' : 'Groceries')}</label>
   <label style="display:flex;gap:8px;align-items:center"><input id="f-rec" type="checkbox" style="width:auto"> Repeats every month</label>
   <button class="btn" id="add">Add</button></div>`;
-  const tx = S.tx.filter(t => inMonth(t.date)).sort((a, b) => a.date < b.date ? 1 : -1);
-  h += '<div class="card"><h2>This month</h2>';
+  const tx = S.tx.filter(t => inMonth(t.date)).sort(byDateDesc);
+  h += `<div class="card"><h2>${p.kind === 'month' ? 'This month' : esc(p.label)}</h2>${msg && tab === 'tx' ? `<p class="warn" style="margin-top:0">${esc(msg)}</p>` : ''}`;
   if (!tx.length) h += '<div class="empty">Nothing yet. Add your first entry above.</div>';
   for (const t of tx) {
-    h += `<div class="row"><div class="l"><div>${esc(t.desc || t.cat)}${t.bankId ? '<span class="chip ok">Matched</span>' : '<span class="chip">Planned</span>'}${t.recurring ? '<span class="chip">Monthly</span>' : ''}</div><small>${t.date.slice(8)}/${t.date.slice(5, 7)} · ${esc(t.cat)}</small></div><div style="text-align:right"><div class="amt ${t.type === 'credit' ? 'good' : ''}">${t.type === 'credit' ? '+' : '−'}${fmt(t.amount)}</div><button class="btn alt sm" data-del="${t.id}">Delete</button></div></div>`;
+    if (t.id === editId) { h += editRow(t); continue; }
+    h += `<div class="row"><div class="l"><div>${esc(t.desc || t.cat)}${t.bankId ? '<span class="chip ok">Matched</span>' : '<span class="chip">Planned</span>'}${t.recurring ? '<span class="chip">Monthly</span>' : ''}</div><small>${ukd(t.date)} · ${esc(t.cat)}${t.items && t.items.length ? ' · ' + esc(t.items.map(i => i.name).join(', ')) : ''}</small></div><div style="text-align:right"><div class="amt ${t.type === 'credit' ? 'good' : ''}">${t.type === 'credit' ? '+' : '−'}${fmt(t.amount)}</div><div class="acts" style="justify-content:flex-end;margin-top:4px;flex-wrap:nowrap"><button class="btn alt sm" data-edit="${t.id}">Edit</button><button class="btn alt sm" data-del="${t.id}">Delete</button></div></div></div>`;
   }
   return h + '</div>';
+}
+
+function wireEntries() {
+  document.querySelectorAll('[data-catsel]').forEach(sel => sel.onchange = () => {
+    const nw = $('#' + sel.id + '-new'); nw.hidden = sel.value !== '__new'; if (!nw.hidden) nw.focus();
+  });
+  document.querySelectorAll('[data-opencat]').forEach(b => b.onclick = () => { openCat = openCat === b.dataset.opencat ? '' : b.dataset.opencat; render(); });
+  document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => {
+    const t = S.tx.find(x => x.id === b.dataset.edit); if (!t) return;
+    editId = t.id; editType = t.type; tab = 'tx'; msg = ''; render();
+    const r = $('#edit-row'); if (r) r.scrollIntoView({block: 'center', behavior: 'smooth'});
+  });
+  document.querySelectorAll('[data-etype]').forEach(b => b.onclick = () => {
+    editType = b.dataset.etype; document.querySelectorAll('[data-etype]').forEach(x => x.classList.toggle('on', x === b));
+  });
+  const ec = document.querySelector('[data-ecancel]'); if (ec) ec.onclick = () => { editId = ''; render(); };
+  const es = document.querySelector('[data-esave]');
+  if (es) es.onclick = () => {
+    const t = S.tx.find(x => x.id === es.dataset.esave); if (!t) return;
+    const amount = toPence($('#e-amt').value), date = $('#e-date').value;
+    if (isNaN(amount) || amount <= 0 || !date) { alert('Enter an amount and a date.'); return; }
+    Object.assign(t, {amount, date, type: editType, desc: $('#e-desc').value.trim(), cat: catVal('e-cat'), recurring: $('#e-rec').checked});
+    if (t.bankId) { // keep the bank match only if it still fits
+      const bk = S.bank.find(x => x.id === t.bankId);
+      if (!bk || Math.abs(bk.amount) !== amount || (bk.amount < 0) !== (t.type === 'debit')) { if (bk) bk.txId = null; t.bankId = null; }
+    }
+    editId = ''; autoMatch(); save();
+    msg = inMonth(date) ? 'Saved.' : `Saved. It is now dated ${ukd(date)}, outside the dates shown.`;
+    render();
+  };
 }
 
 function recView() {
@@ -219,7 +317,7 @@ function recView() {
   for (const b of un) {
     const type = b.amount < 0 ? 'debit' : 'credit';
     const opts = planned.filter(t => t.type === type).map(t => `<option value="${t.id}">${esc(t.desc || t.cat)} ${fmt(t.amount)} (${t.date.slice(8)}/${t.date.slice(5, 7)})</option>`).join('');
-    h += `<div class="row" style="display:block"><div style="display:flex;justify-content:space-between;gap:10px"><div class="l"><div>${esc(b.desc || 'Bank line')}</div><small>${b.date.slice(8)}/${b.date.slice(5, 7)}${b.account ? ' · ' + esc(b.account) : ''}</small></div><div class="amt ${b.amount > 0 ? 'good' : ''}">${b.amount > 0 ? '+' : '−'}${fmt(Math.abs(b.amount))}</div></div><div class="acts"><button class="btn sm" data-addbank="${esc(b.id)}">Add to budget</button>${opts ? `<select data-pick="${esc(b.id)}" style="width:auto;max-width:55%"><option value="">Match to…</option>${opts}</select>` : ''}</div></div>`;
+    h += `<div class="row" style="display:block"><div style="display:flex;justify-content:space-between;gap:10px"><div class="l"><div>${esc(b.desc || 'Bank line')}</div><small>${ukd(b.date)}${b.account ? ' · ' + esc(b.account) : ''}</small></div><div class="amt ${b.amount > 0 ? 'good' : ''}">${b.amount > 0 ? '+' : '−'}${fmt(Math.abs(b.amount))}</div></div><div class="acts"><button class="btn sm" data-addbank="${esc(b.id)}">Add to budget</button>${opts ? `<select data-pick="${esc(b.id)}" style="width:auto;max-width:55%"><option value="">Match to…</option>${opts}</select>` : ''}</div></div>`;
   }
   h += '</div><div class="card"><h2>In your budget, not on the statement yet</h2>';
   if (!planned.length) h += '<div class="empty">All clear.</div>';
@@ -254,6 +352,300 @@ function liveView() {
   return h + '</div>';
 }
 
+
+/* ---------- shopping lists, roll-up and receipts ---------- */
+const curList = () => S.lists.find(l => l.id === S.listId) || S.lists[0];
+const draftSum = () => draft.lines.filter(l => l.on && l.price != null).reduce((a, l) => a + l.price, 0);
+const draftTotal = () => draft.total != null ? draft.total : draftSum();
+const words = s => String(s).toLowerCase().match(/[a-z]{3,}/g) || [];
+// List items that appear on a receipt line (any word of 3+ letters in common).
+function matchList(lines) {
+  return curList().items.filter(it => { const w = words(it.name); return w.length && lines.some(l => { const lw = words(l.name); return w.some(x => lw.includes(x)); }); }).map(it => it.id);
+}
+
+function listView() {
+  if (draft) return draftView();
+  const L0 = curList();
+  const est = L0.items.reduce((a, i) => a + (i.price || 0), 0), got = L0.items.filter(i => i.got), gotSum = got.reduce((a, i) => a + (i.price || 0), 0);
+  let h = `<div class="card"><h2>Lists</h2><div style="display:flex;gap:8px;align-items:center"><select id="l-pick" aria-label="Choose list">${S.lists.map(l => `<option value="${l.id}" ${l.id === L0.id ? 'selected' : ''}>${esc(l.name)} (${l.items.length})</option>`).join('')}</select><button class="btn alt sm" id="l-new">New list</button></div><label style="margin:10px 0 0">List name<input id="l-title" value="${esc(L0.name)}"></label>${S.lists.length > 1 ? '<div class="acts"><button class="btn alt sm" id="l-del">Delete this list</button></div>' : ''}</div>`;
+  h += `<div class="card"><h2>Add to ${esc(L0.name)}</h2><div class="additem"><input id="i-name" placeholder="e.g. Milk" enterkeyhint="done"><input id="i-price" inputmode="decimal" placeholder="£ est." aria-label="Estimated price"><button class="btn sm" id="i-add">Add</button></div></div>`;
+  h += `<div class="card"><h2>${esc(L0.name)}</h2>${msg && tab === 'list' ? `<p class="warn" style="margin-top:0">${esc(msg)}</p>` : ''}`;
+  if (!L0.items.length) h += '<div class="empty">Your list is empty. Add what you plan to buy above.</div>';
+  else h += '<p class="note" style="margin:-6px 0 6px">Tick what you bought and put in what it cost. You can edit any line.</p>';
+  for (const i of L0.items) {
+    h += `<div class="row item"><input type="checkbox" data-iget="${i.id}" ${i.got ? 'checked' : ''} aria-label="Bought ${esc(i.name)}"><input class="iname ${i.got ? 'done' : ''}" data-iname="${i.id}" value="${esc(i.name)}" aria-label="Item"><input class="iprice" data-iprice="${i.id}" inputmode="decimal" placeholder="£" value="${i.price != null ? (i.price / 100).toFixed(2) : ''}" aria-label="Price"><button class="x" data-idel="${i.id}" aria-label="Remove ${esc(i.name)}">✕</button></div>`;
+  }
+  if (L0.items.length) h += `<div class="sum" style="margin-top:12px"><div><b>${L0.items.length}</b><span>On list</span></div><div><b>${fmt(est)}</b><span>Estimate</span></div><div><b>${fmt(gotSum)}</b><span>Ticked (${got.length})</span></div></div>`;
+  h += `<button class="btn" id="rollup" style="margin-top:12px" ${got.length ? '' : 'disabled'}>Roll up ${got.length || ''} bought item${got.length === 1 ? '' : 's'}</button>`;
+  if (got.length) h += `<div class="acts"><button class="btn alt sm" id="l-untick">Untick all</button></div>`;
+  h += '</div>';
+  h += `<div class="card"><h2>Scan a receipt</h2><p class="note" style="margin:0 0 10px">Take a photo of a receipt. Pocket Budget reads the lines on your phone and shows them for you to check before anything is added. The first scan downloads the reader (about 10 MB).</p>
+  ${ocr ? `<p class="warn" id="ocr-status">${esc(ocr.status)}</p>` : `<div class="acts"><button class="btn sm" id="r-cam">📷 Scan receipt</button><button class="btn alt sm" id="r-pick">Choose a photo</button></div>`}
+  <input type="file" id="r-file-cam" accept="image/*" capture="environment" hidden><input type="file" id="r-file" accept="image/*" hidden></div>`;
+  return h;
+}
+
+function draftView() {
+  const d = draft, sum = draftSum(), missing = d.lines.filter(l => l.on && l.price == null).length;
+  let h = `<div class="card"><h2>${d.source === 'receipt' ? 'Check your receipt' : 'Check what you bought'}</h2><p class="note" style="margin:-6px 0 10px">Nothing is added until you confirm. Edit, untick or remove any line.</p>
+  <label>Shop or description<input id="d-desc" value="${esc(d.desc)}"></label>
+  <div class="grid2"><label>Date<input type="date" id="d-date" value="${d.date}"></label><label>Category${catField('d-cat', d.cat)}</label></div>`;
+  for (const l of d.lines) h += `<div class="row item"><input type="checkbox" data-don="${l.id}" ${l.on ? 'checked' : ''} aria-label="Include ${esc(l.name)}"><input class="iname ${l.on ? '' : 'done'}" data-dname="${l.id}" value="${esc(l.name)}" aria-label="Item"><input class="iprice ${l.price == null && l.on ? 'need' : ''}" data-dprice="${l.id}" inputmode="decimal" placeholder="£" value="${l.price != null ? (l.price / 100).toFixed(2) : ''}" aria-label="Price"><button class="x" data-ddel="${l.id}" aria-label="Remove ${esc(l.name)}">✕</button></div>`;
+  if (!d.lines.length) h += '<div class="empty" style="padding:10px 0">No lines could be read. Add them yourself or type the total below.</div>';
+  h += `<div class="acts"><button class="btn alt sm" id="d-addline">+ Add a line</button></div>
+  <div class="totalbox"><div><small>Lines add up to</small><b id="d-sum">${fmt(sum)}</b></div><label style="margin:0">Total paid (£)<input id="d-total" inputmode="decimal" value="${(draftTotal() / 100).toFixed(2)}"></label></div>
+  ${missing ? `<p class="warn">${missing} line${missing === 1 ? ' has' : 's have'} no price yet.</p>` : ''}
+  ${d.receiptTotal != null && d.receiptTotal !== sum ? `<p class="note">The receipt total is ${fmt(d.receiptTotal)}. The lines add up to ${fmt(sum)}, so a line may have been misread. Total paid uses the receipt total unless you change it.</p>` : ''}
+  ${d.source === 'receipt' && d.matchIds.length ? `<label class="check" style="margin-top:10px"><input type="checkbox" id="d-clear" ${d.clear ? 'checked' : ''}> Tick off ${d.matchIds.length} matching item${d.matchIds.length === 1 ? '' : 's'} on my list</label>` : ''}
+  <button class="btn" id="d-ok" style="margin-top:12px">Add ${fmt(draftTotal())} to <span id="d-catname">${esc(d.cat)}</span></button>
+  <div class="acts"><button class="btn alt sm" id="d-cancel">Cancel</button></div></div>`;
+  return h;
+}
+
+function startDraft(source, lines, extra = {}) {
+  draft = Object.assign({source, lines, desc: source === 'receipt' ? 'Receipt' : curList().name, date: today(), cat: 'Groceries', total: null, receiptTotal: null, matchIds: [], clear: true, listIds: []}, extra);
+  tab = 'list'; msg = ''; render(); scrollTo({top: 0});
+}
+
+function wireList() {
+  if (tab !== 'list') return;
+  const L0 = curList();
+  const lp = $('#l-pick'); if (lp) lp.onchange = () => { S.listId = lp.value; save(); render(); };
+  const ln = $('#l-new'); if (ln) ln.onclick = () => { const l = {id: uid(), name: `List ${S.lists.length + 1}`, items: []}; S.lists.push(l); S.listId = l.id; save(); render(); const t = $('#l-title'); t.focus(); t.select(); };
+  const lt = $('#l-title'); if (lt) lt.onchange = () => { const n = lt.value.trim(); if (n) { L0.name = n; save(); render(); } };
+  const ld = $('#l-del'); if (ld) ld.onclick = () => { if (!confirm(`Delete the list "${L0.name}"?`)) return; S.lists = S.lists.filter(l => l !== L0); S.listId = S.lists[0].id; save(); render(); };
+  const addItem = () => {
+    const name = $('#i-name').value.trim(); if (!name) { $('#i-name').focus(); return; }
+    const pr = toPence($('#i-price').value);
+    L0.items.push({id: uid(), name, price: isNaN(pr) ? null : pr, got: false}); save(); render(); $('#i-name').focus();
+  };
+  const ia = $('#i-add'); if (ia) ia.onclick = addItem;
+  ['#i-name', '#i-price'].forEach(q => { const el = $(q); if (el) el.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addItem(); } }; });
+  const item = id => L0.items.find(i => i.id === id);
+  document.querySelectorAll('[data-iget]').forEach(c => c.onchange = () => { const i = item(c.dataset.iget); if (i) { i.got = c.checked; save(); render(); } });
+  document.querySelectorAll('[data-iname]').forEach(c => c.onchange = () => { const i = item(c.dataset.iname); if (i && c.value.trim()) { i.name = c.value.trim(); save(); } });
+  document.querySelectorAll('[data-iprice]').forEach(c => c.onchange = () => { const i = item(c.dataset.iprice); if (!i) return; const p = toPence(c.value); i.price = isNaN(p) ? null : p; save(); render(); });
+  document.querySelectorAll('[data-idel]').forEach(b => b.onclick = () => { L0.items = L0.items.filter(i => i.id !== b.dataset.idel); save(); render(); });
+  const un = $('#l-untick'); if (un) un.onclick = () => { L0.items.forEach(i => i.got = false); save(); render(); };
+  const ru = $('#rollup');
+  if (ru) ru.onclick = () => {
+    const got = L0.items.filter(i => i.got);
+    startDraft('list', got.map(i => ({id: uid(), name: i.name, price: i.price, on: true})), {listIds: got.map(i => i.id)});
+  };
+  const rc = $('#r-cam'), rp = $('#r-pick');
+  if (rc) rc.onclick = () => $('#r-file-cam').click();
+  if (rp) rp.onclick = () => $('#r-file').click();
+  ['#r-file-cam', '#r-file'].forEach(q => { const f = $(q); if (f) f.onchange = () => { if (f.files[0]) scanReceipt(f.files[0]); }; });
+  wireDraft();
+}
+
+function wireDraft() {
+  if (!draft) return;
+  const line = id => draft.lines.find(l => l.id === id);
+  const upd = () => { // refresh the totals without redrawing the form
+    const sum = draftSum(); const s = $('#d-sum'); if (s) s.textContent = fmt(sum);
+    const t = $('#d-total'); if (t && draft.total == null) t.value = (sum / 100).toFixed(2);
+    const ok = $('#d-ok'); if (ok) ok.firstChild.textContent = `Add ${fmt(draftTotal())} to `;
+  };
+  const bind = (q, fn) => { const el = $(q); if (el) el.oninput = () => fn(el); };
+  bind('#d-desc', el => draft.desc = el.value);
+  bind('#d-date', el => draft.date = el.value);
+  const dc = $('#d-cat');
+  if (dc) dc.addEventListener('change', () => { draft.cat = catVal('d-cat'); $('#d-catname').textContent = dc.value === '__new' ? 'new category' : draft.cat; });
+  bind('#d-cat-new', el => { draft.cat = el.value.trim() || 'Other'; $('#d-catname').textContent = draft.cat; });
+  bind('#d-total', el => { const p = toPence(el.value); draft.total = isNaN(p) ? null : p; upd(); });
+  document.querySelectorAll('[data-dname]').forEach(el => el.oninput = () => { const l = line(el.dataset.dname); if (l) l.name = el.value; });
+  document.querySelectorAll('[data-dprice]').forEach(el => {
+    el.oninput = () => { const l = line(el.dataset.dprice); if (!l) return; const p = toPence(el.value); l.price = el.value.trim() === '' || isNaN(p) ? null : p; upd(); };
+    el.onchange = () => render();
+  });
+  document.querySelectorAll('[data-don]').forEach(el => el.onchange = () => { const l = line(el.dataset.don); if (l) { l.on = el.checked; render(); } });
+  document.querySelectorAll('[data-ddel]').forEach(b => b.onclick = () => { draft.lines = draft.lines.filter(l => l.id !== b.dataset.ddel); render(); });
+  const al = $('#d-addline'); if (al) al.onclick = () => { draft.lines.push({id: uid(), name: '', price: null, on: true}); render(); const ins = document.querySelectorAll('[data-dname]'); ins[ins.length - 1].focus(); };
+  const cl = $('#d-clear'); if (cl) cl.onchange = () => draft.clear = cl.checked;
+  const cx = $('#d-cancel'); if (cx) cx.onclick = () => { if (confirm('Discard this without adding it?')) { draft = null; render(); } };
+  const ok = $('#d-ok');
+  if (ok) ok.onclick = () => {
+    draft.cat = catVal('d-cat');
+    const amount = draftTotal();
+    if (!(amount > 0)) { alert('Enter the total you paid.'); return; }
+    if (!draft.date) { alert('Choose a date.'); return; }
+    const items = draft.lines.filter(l => l.on && l.name.trim()).map(l => ({name: l.name.trim(), price: l.price}));
+    S.tx.push({id: uid(), date: draft.date, desc: draft.desc.trim() || draft.cat, amount, type: 'debit', cat: draft.cat, recurring: false, bankId: null, items});
+    const L0 = curList(), gone = new Set(draft.source === 'list' ? draft.listIds : draft.clear ? draft.matchIds : []);
+    L0.items = L0.items.filter(i => !gone.has(i.id));
+    msg = `Added ${fmt(amount)} to ${draft.cat} on ${ukd(draft.date)}.${gone.size ? ` ${gone.size} item${gone.size === 1 ? '' : 's'} taken off your list.` : ''}`;
+    draft = null; autoMatch(); save(); render();
+  };
+}
+
+/* receipt reading: Tesseract.js runs on the phone; nothing is uploaded */
+const OCR_JS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+let ocrLib = null;
+function loadOCR() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (!ocrLib) ocrLib = new Promise((ok, bad) => {
+    const sc = document.createElement('script'); sc.src = OCR_JS; sc.async = true;
+    sc.onload = () => window.Tesseract ? ok(window.Tesseract) : bad(new Error('reader did not load'));
+    sc.onerror = () => { ocrLib = null; bad(new Error('Could not download the receipt reader. Check your internet connection.')); };
+    document.head.appendChild(sc);
+  });
+  return ocrLib;
+}
+// Shrink big photos and boost contrast, which helps on receipts.
+async function prepImage(file) {
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, 2000 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0, c.width, c.height);
+  const d = g.getImageData(0, 0, c.width, c.height), px = d.data;
+  let lo = 255, hi = 0;
+  for (let i = 0; i < px.length; i += 4) { const y = .299 * px[i] + .587 * px[i + 1] + .114 * px[i + 2]; px[i] = y; if (y < lo) lo = y; if (y > hi) hi = y; }
+  const span = Math.max(1, hi - lo);
+  for (let i = 0; i < px.length; i += 4) { const v = Math.max(0, Math.min(255, (px[i] - lo) * 255 / span)); px[i] = px[i + 1] = px[i + 2] = v; }
+  g.putImageData(d, 0, 0); return c;
+}
+const setOcr = t => { ocr = {status: t}; const el = $('#ocr-status'); if (el) el.textContent = t; else render(); };
+async function scanReceipt(file) {
+  setOcr('Getting the photo ready…');
+  let worker;
+  try {
+    const canvas = await prepImage(file);
+    setOcr('Loading the receipt reader…');
+    const T = await loadOCR();
+    worker = await T.createWorker('eng', 1, {logger: m => { if (m.status === 'recognizing text') setOcr(`Reading the receipt… ${Math.round(m.progress * 100)}%`); }});
+    const {data} = await worker.recognize(canvas);
+    const r = parseReceipt(data.text || '');
+    ocr = null;
+    startDraft('receipt', r.lines, {desc: r.store || 'Receipt', date: r.date || today(), total: r.total, receiptTotal: r.total, matchIds: matchList(r.lines)});
+  } catch (e) {
+    ocr = null; msg = `Could not read that receipt: ${e.message || e}`; render();
+  } finally { if (worker) worker.terminate().catch(() => {}); }
+}
+
+function parseReceipt(text) {
+  const raw = String(text).split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const price = /(-)?\s*£?\s*(\d{1,4})\s?[.,]\s?(\d{2})\s*(-)?\s*[A-Z*]{0,2}\s*$/;
+  const isTotal = /\b(total|balance due|amount due|to pay)\b/i, isSub = /sub\s?-?total|savings|saving|discount/i;
+  const skip = /\b(change|cash|card|visa|master\s?card|amex|contactless|chip|pin|vat|tax|tendered|payment|paid|auth|merchant|terminal|tel|www|thank|points|balance|refund due|items?\s?sold)\b/i;
+  let total = null, date = null; const lines = [];
+  for (const l of raw) {
+    if (!date) { const m = l.match(/\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})\b/); if (m) { const d = parseDate(m[0]); const [y, mo, dd] = d.split('-').map(Number); if (mo >= 1 && mo <= 12 && dd >= 1 && dd <= 31 && y >= 2000) date = d; } }
+    const m = l.match(price); if (!m) continue;
+    let p = Number(m[2]) * 100 + Number(m[3]); if (m[1] || m[4]) p = -p;
+    const name = l.slice(0, m.index).replace(/[£*:\-\s]+$/, '').trim();
+    if (isTotal.test(l) && !isSub.test(l)) { if (p > 0 && (total === null || p > total)) total = p; continue; }
+    if (skip.test(l) || /sub\s?-?total/i.test(l)) continue;
+    if (!/[a-z]{2}/i.test(name)) continue;
+    lines.push({id: uid(), name: name.slice(0, 60), price: p, on: true});
+  }
+  const store = raw.find(l => /[a-z]{3}/i.test(l) && !price.test(l)) || '';
+  return {store: store.slice(0, 40), date, lines, total};
+}
+
+/* ---------- exports (CSV) ---------- */
+const csvCell = v => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+const toCSV = rows => rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+async function saveFile(name, text, mime) {
+  if (window.PocketBudgetAndroid && window.PocketBudgetAndroid.saveFile) { window.PocketBudgetAndroid.saveFile(name, mime, text); return `Choose where to save ${name}.`; }
+  const file = new File([text], name, {type: mime});
+  if (matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({files: [file]})) {
+    try { await navigator.share({files: [file], title: name}); return ''; } catch (e) { if (e.name === 'AbortError') return ''; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  return `Saved ${name}.`;
+}
+function exportRows(which) {
+  const p = period(), tx = S.tx.filter(t => inMonth(t.date)).sort((a, b) => a.date < b.date ? -1 : 1);
+  const base = `pocket-budget-${slug(p.kind === 'month' ? ym : p.kind === 'bucket' ? p.label : p.from + '-to-' + p.to)}`;
+  if (which === 'summary') {
+    const rows = [['Month', 'Category', 'Money in', 'Money out', 'Net', 'Monthly budget']], agg = {};
+    for (const t of tx) { const k = t.date.slice(0, 7) + '|' + t.cat; const a = agg[k] = agg[k] || {in: 0, out: 0}; if (t.type === 'credit') a.in += t.amount; else a.out += t.amount; }
+    Object.keys(agg).sort().forEach(k => { const [m, c] = k.split('|'), a = agg[k]; rows.push([m, c, (a.in / 100).toFixed(2), (a.out / 100).toFixed(2), ((a.in - a.out) / 100).toFixed(2), S.budgets[c] ? (S.budgets[c] / 100).toFixed(2) : '']); });
+    return {name: `${base}-summary.csv`, rows};
+  }
+  const cat = which.startsWith('cat:') ? which.slice(4) : '';
+  const rows = [['Date', 'Description', 'Category', 'Type', 'Amount', 'Matched to bank', 'Repeats monthly', 'Items']];
+  for (const t of tx) if (!cat || t.cat === cat) rows.push([t.date, t.desc, t.cat, t.type === 'credit' ? 'Credit' : 'Debit', (signed(t) / 100).toFixed(2), t.bankId ? 'Yes' : 'No', t.recurring ? 'Yes' : 'No', (t.items || []).map(i => i.name + (i.price != null ? ' ' + (i.price / 100).toFixed(2) : '')).join('; ')]);
+  return {name: `${base}${cat ? '-' + slug(cat) : ''}.csv`, rows};
+}
+function wireExport() {
+  document.querySelectorAll('[data-exp]').forEach(b => b.onclick = async () => {
+    const {name, rows} = exportRows(b.dataset.exp);
+    if (rows.length < 2) { msg = 'Nothing to export for these dates.'; render(); return; }
+    msg = await saveFile(name, toCSV(rows), 'text/csv'); render();
+  });
+}
+
+/* ---------- choosing the period ---------- */
+function periodView() {
+  const p = period();
+  const seg = k => pkind === k ? 'on' : '';
+  let h = `<div class="card"><h2>Show</h2><div class="seg"><button data-pk="month" class="${seg('month')}">Month</button><button data-pk="bucket" class="${seg('bucket')}">Buckets</button><button data-pk="range" class="${seg('range')}">Date range</button></div>`;
+  if (pkind === 'month') h += `<label>Month<input type="month" id="pm" value="${ym}"></label>`;
+  if (pkind === 'bucket') {
+    h += `<p class="note" style="margin:0 0 10px">A bucket is your own budget period with a start and end date, for example pay day to the day before the next pay day.</p>`;
+    const bs = sortedBuckets();
+    if (!bs.length) h += '<div class="empty" style="padding:8px 0">No buckets yet. Add one below.</div>';
+    for (const b of bs) h += `<div class="row"><div class="l"><div>${esc(b.name)}${p.kind === 'bucket' && b.id === bucketId ? '<span class="chip ok">Showing</span>' : ''}</div><small>${ukd(b.from)} – ${ukd(b.to)}</small></div><div class="acts" style="margin:0;flex-wrap:nowrap"><button class="btn sm" data-bshow="${b.id}">Show</button><button class="btn alt sm" data-bdel="${b.id}" aria-label="Delete ${esc(b.name)}">✕</button></div></div>`;
+    h += `<h2 style="margin-top:16px">Add a bucket</h2><label>Name<input id="b-name" placeholder="e.g. Pay period"></label>
+    <div class="grid2"><label>Starts<input type="date" id="b-from"></label><label>Ends<input type="date" id="b-to"></label></div>
+    <label class="check"><input type="checkbox" id="b-rep"> Repeat every month for a year</label>
+    <button class="btn alt" id="badd" style="width:100%">Add bucket</button>`;
+  }
+  if (pkind === 'range') {
+    h += `<p class="note" style="margin:0 0 10px">Look at any dates without saving a bucket. Budgets are not shown for a free range.</p>
+    <div class="grid2"><label>From<input type="date" id="r-from" value="${range.from}"></label><label>To<input type="date" id="r-to" value="${range.to}"></label></div>
+    <button class="btn" id="rapply">Show these dates</button>
+    <div class="acts"><button class="btn alt sm" data-rq="7">Last 7 days</button><button class="btn alt sm" data-rq="30">Last 30 days</button><button class="btn alt sm" data-rq="90">Last 3 months</button><button class="btn alt sm" data-rq="ytd">This year</button><button class="btn alt sm" data-rq="ly">Last year</button></div>`;
+  }
+  return h + `<div class="acts" style="justify-content:flex-end"><button class="btn alt sm" id="pdone">Done</button></div></div>`;
+}
+function wirePeriod() {
+  document.querySelectorAll('[data-pk]').forEach(b => b.onclick = () => {
+    pkind = b.dataset.pk;
+    if (pkind === 'bucket' && !S.buckets.some(x => x.id === bucketId)) {
+      const t = today(), bs = sortedBuckets();
+      bucketId = (bs.find(x => x.from <= t && x.to >= t) || bs[bs.length - 1] || {}).id || '';
+    }
+    if (pkind === 'range' && !range.from) range = {from: addDays(today(), -29), to: today()};
+    editId = ''; render();
+  });
+  const pm = $('#pm'); if (pm) pm.onchange = () => { if (/^\d{4}-\d{2}$/.test(pm.value)) { ym = pm.value; render(); } };
+  document.querySelectorAll('[data-bshow]').forEach(b => b.onclick = () => { bucketId = b.dataset.bshow; pkind = 'bucket'; periodOpen = false; render(); });
+  document.querySelectorAll('[data-bdel]').forEach(b => b.onclick = () => {
+    const bk = S.buckets.find(x => x.id === b.dataset.bdel);
+    if (!bk || !confirm(`Delete the bucket "${bk.name}"? Your entries are not affected.`)) return;
+    S.buckets = S.buckets.filter(x => x.id !== bk.id); if (bucketId === bk.id) bucketId = ''; save(); render();
+  });
+  const ba = $('#badd');
+  if (ba) ba.onclick = () => {
+    const name = $('#b-name').value.trim() || 'Bucket', from = $('#b-from').value, to = $('#b-to').value;
+    if (!from || !to || to < from) { alert('Choose a start date and an end date on or after it.'); return; }
+    const n = $('#b-rep').checked ? 12 : 1, made = [];
+    for (let i = 0; i < n; i++) {
+      const f = addMonths(from, i), t = addMonths(to, i);
+      made.push({id: uid(), name: n > 1 ? `${name} (${shortMonth(f.slice(0, 7))})` : name, from: f, to: t});
+    }
+    S.buckets.push(...made); save();
+    const td = today(); bucketId = (made.find(x => x.from <= td && x.to >= td) || made[0]).id; pkind = 'bucket'; render();
+  };
+  const ra = $('#rapply');
+  if (ra) ra.onclick = () => {
+    let f = $('#r-from').value, t = $('#r-to').value;
+    if (!f || !t) { alert('Choose both dates.'); return; }
+    if (t < f) [f, t] = [t, f];
+    range = {from: f, to: t}; pkind = 'range'; periodOpen = false; render();
+  };
+  document.querySelectorAll('[data-rq]').forEach(b => b.onclick = () => {
+    const t = today(), y = t.slice(0, 4), q = b.dataset.rq;
+    range = q === 'ytd' ? {from: `${y}-01-01`, to: t} : q === 'ly' ? {from: `${y - 1}-01-01`, to: `${y - 1}-12-31`} : {from: addDays(t, 1 - Number(q)), to: t};
+    pkind = 'range'; periodOpen = false; render();
+  });
+  const pd = $('#pdone'); if (pd) pd.onclick = () => { periodOpen = false; render(); };
+}
 
 /* ---------- take-home calculator (UK 2026/27) ---------- */
 const OPT = (list, cur) => list.map(([v, l]) => `<option value="${v}" ${String(cur) === v ? 'selected' : ''}>${esc(l)}</option>`).join('');
@@ -342,14 +734,19 @@ function calcOut() {
 }
 
 function render() {
-  $('#month').textContent = monthName(ym);
+  const p = period();
+  $('#month').textContent = p.label;
+  $('#psub').textContent = p.sub || 'Tap to change';
+  $('#ptitle').setAttribute('aria-expanded', periodOpen);
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  $('#view').innerHTML = {budget: budgetView, tx: txView, calc: calcView, rec: recView, set: setView}[tab]();
+  const views = {budget: budgetView, tx: txView, list: listView, calc: calcView, rec: recView, set: setView};
+  $('#view').innerHTML = (periodOpen ? periodView() : '') + views[tab]();
   wire();
   calcOut();
 }
 
 function wire() {
+  wirePeriod(); wireEntries(); wireList(); wireExport();
   document.querySelectorAll('[data-c]').forEach(el => {
     const h = () => { S.calc[el.dataset.c] = el.type === 'checkbox' ? el.checked : el.value; save(); calcOut(); };
     el.addEventListener('input', h); el.addEventListener('change', h);
@@ -371,13 +768,14 @@ function wire() {
   if (add) add.onclick = () => {
     const amount = toPence($('#f-amt').value), date = $('#f-date').value;
     if (isNaN(amount) || amount <= 0 || !date) { alert('Enter an amount and a date.'); return; }
-    S.tx.push({id: uid(), date, desc: $('#f-desc').value.trim(), amount, type: entryType, cat: entryType === 'credit' && $('#f-cat').value === 'Other' ? 'Income' : $('#f-cat').value, recurring: $('#f-rec').checked, bankId: null});
+    S.tx.push({id: uid(), date, desc: $('#f-desc').value.trim(), amount, type: entryType, cat: catVal('f-cat'), recurring: $('#f-rec').checked, bankId: null});
     autoMatch(); save(); render();
   };
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
     const t = S.tx.find(x => x.id === b.dataset.del);
     if (t && t.bankId) { const bk = S.bank.find(x => x.id === t.bankId); if (bk) bk.txId = null; }
-    S.tx = S.tx.filter(x => x.id !== b.dataset.del); save(); render();
+    if (!confirm('Delete this entry?')) return;
+    S.tx = S.tx.filter(x => x.id !== b.dataset.del); editId = ''; save(); render();
   });
   const copy = $('#copy');
   if (copy) copy.onclick = () => {
@@ -403,18 +801,14 @@ function wire() {
   });
   document.querySelectorAll('[data-pick]').forEach(s => s.onchange = () => { if (s.value) { link(s.dataset.pick, s.value); save(); render(); } });
   const ex = $('#export');
-  if (ex) ex.onclick = () => {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], {type: 'application/json'}));
-    a.download = `pocket-budget-${today()}.json`; a.click();
-  };
+  if (ex) ex.onclick = async () => { msg = await saveFile(`pocket-budget-${today()}.json`, JSON.stringify(S), 'application/json'); render(); };
   const cb = $('#copybk');
   if (cb) cb.onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(S)); msg = 'Backup copied. Paste it somewhere safe.'; } catch (e) { msg = 'Could not copy. Use Save backup instead.'; } render(); };
   const pr = $('#pasterestore');
-  if (pr) pr.onclick = () => { try { const d = JSON.parse($('#pastebk').value); if (!d.tx) throw 0; S = {tx: d.tx, budgets: d.budgets || {}, bank: d.bank || [], calc: Object.assign(defCalc(), d.calc || {})}; save(); L.lastSync = ''; saveLive(); msg = 'Backup restored.'; } catch (e) { msg = 'That text is not a Pocket Budget backup.'; } render(); };
+  if (pr) pr.onclick = () => { try { const d = JSON.parse($('#pastebk').value); if (!d.tx) throw 0; S = normalize(d); save(); L.lastSync = ''; saveLive(); msg = 'Backup restored.'; } catch (e) { msg = 'That text is not a Pocket Budget backup.'; } render(); };
   const rs = $('#restore');
   if (rs) rs.onchange = async () => {
-    try { const d = JSON.parse(await rs.files[0].text()); if (!d.tx) throw 0; S = {tx: d.tx, budgets: d.budgets || {}, bank: d.bank || [], calc: Object.assign(defCalc(), d.calc || {})}; save(); L.lastSync = ''; saveLive(); msg = 'Backup restored.'; }
+    try { const d = JSON.parse(await rs.files[0].text()); if (!d.tx) throw 0; S = normalize(d); save(); L.lastSync = ''; saveLive(); msg = 'Backup restored.'; }
     catch (e) { msg = 'That file is not a Pocket Budget backup.'; }
     render();
   };
@@ -442,12 +836,13 @@ function wire() {
   };
   document.querySelectorAll('[data-lv]').forEach(b => b.onclick = () => run(lv[b.dataset.lv]));
   const wipe = $('#wipe');
-  if (wipe) wipe.onclick = () => { if (confirm('Delete everything on this phone? This cannot be undone.')) { S = {tx: [], budgets: {}, bank: [], calc: defCalc()}; save(); L.lastSync = ''; saveLive(); render(); } };
+  if (wipe) wipe.onclick = () => { if (confirm('Delete everything on this phone? This cannot be undone.')) { S = normalize({}); draft = null; save(); L.lastSync = ''; saveLive(); render(); } };
 }
 
-$('#prev').onclick = () => { msg = ''; shiftMonth(-1); };
-$('#next').onclick = () => { msg = ''; shiftMonth(1); };
-document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; msg = ''; if (!busy) lmsg = ''; render(); });
+$('#prev').onclick = () => { msg = ''; shiftPeriod(-1); };
+$('#next').onclick = () => { msg = ''; shiftPeriod(1); };
+$('#ptitle').onclick = () => { periodOpen = !periodOpen; render(); if (periodOpen) scrollTo({top: 0, behavior: 'smooth'}); };
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; msg = ''; editId = ''; if (!busy) lmsg = ''; render(); scrollTo({top: 0}); });
 render();
 // Coming back from the bank login: check the connection; otherwise top up the feed if it is over 6 hours old.
 function wake() {

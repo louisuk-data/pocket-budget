@@ -74,3 +74,4 @@ label.check input{width:20px;height:20px;margin:0;accent-color:var(--accent)}
 .legend i{width:10px;height:10px;border-radius:3px;flex:none}
 .legend b{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}
 .note{color:var(--muted);font-size:12.5px;margin:10px 0 0}
+.btn:disabled{opacity:.5;cursor:default}

@@ -23,6 +23,65 @@ function load() {
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { msg = 'Could not save: storage is full or blocked.'; } }
 
+/* ---------- live bank connection (via your own Cloudflare Worker) ---------- */
+// Kept apart from S so the passphrase never ends up in a backup file.
+const LKEY = 'pocketbudget.live';
+const defLive = () => ({url: '', key: '', lastSync: '', links: [], waiting: false});
+let L = loadLive();
+let banksList = [], banksTried = false, busy = false, lmsg = '';
+function loadLive() { try { return Object.assign(defLive(), JSON.parse(localStorage.getItem(LKEY)) || {}); } catch (e) { return defLive(); } }
+function saveLive() { try { localStorage.setItem(LKEY, JSON.stringify(L)); } catch (e) {} }
+const liveReady = () => !!(L.url && L.key);
+async function api(path, opts = {}) {
+  if (!liveReady()) throw new Error('Add your bank bridge address and passphrase in Settings first.');
+  let r;
+  try {
+    r = await fetch(L.url.replace(/\/+$/, '') + path, {method: opts.method || 'GET', headers: opts.body ? {'X-Pocket-Key': L.key, 'Content-Type': 'application/json'} : {'X-Pocket-Key': L.key}, body: opts.body ? JSON.stringify(opts.body) : undefined});
+  } catch (e) { throw new Error('Could not reach your bank bridge. Check the address and your internet connection.'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Bank bridge error ${r.status}`);
+  return d;
+}
+async function run(fn) {
+  if (busy) return;
+  // Read the form before re-rendering, which replaces the inputs.
+  const form = {url: $('#lv-url')?.value, key: $('#lv-key')?.value, bank: $('#lv-bank')?.value};
+  busy = true; lmsg = 'Working…'; render();
+  try { lmsg = (await fn(form)) || ''; } catch (e) { lmsg = e.message; }
+  busy = false; render();
+}
+async function refreshStatus() {
+  const before = JSON.stringify(L.links);
+  const d = await api('/status'); L.links = d.links || [];
+  const changed = JSON.stringify(L.links) !== before;
+  if (changed) L.waiting = false;
+  saveLive(); return changed;
+}
+async function loadBanks() { banksTried = true; const d = await api('/banks?country=GB'); banksList = d.banks || []; }
+const dateKey = b => `${b.date}|${b.amount}`;
+async function syncBank() {
+  const from = L.lastSync ? new Date(new Date(L.lastSync) - 10 * 864e5).toISOString().slice(0, 10) : '';
+  const d = await api('/transactions' + (from ? `?from=${from}` : ''));
+  const have = new Set(S.bank.map(b => b.id));
+  // Lines already imported from a CSV are not added twice.
+  const pool = {};
+  S.bank.filter(b => b.src !== 'live').forEach(b => { pool[dateKey(b)] = (pool[dateKey(b)] || 0) + 1; });
+  let added = 0, dup = 0;
+  for (const l of d.lines || []) {
+    if (have.has(l.id)) continue;
+    if (pool[dateKey(l)]) { pool[dateKey(l)]--; dup++; continue; }
+    S.bank.push({id: l.id, date: l.date, desc: l.desc, amount: l.amount, txId: null, src: 'live', account: l.account}); have.add(l.id); added++;
+  }
+  const matched = autoMatch();
+  L.lastSync = new Date().toISOString(); saveLive(); save();
+  let m = `Synced: ${added} new line${added === 1 ? '' : 's'}, matched ${matched} automatically.`;
+  if (dup) m += ` ${dup} ${dup === 1 ? 'was' : 'were'} already in from a statement file.`;
+  if (d.problems && d.problems.length) m += ' ' + d.problems.join(' ');
+  return m;
+}
+const ago = iso => { if (!iso) return 'never'; const m = Math.round((Date.now() - new Date(iso)) / 6e4); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(iso).toLocaleDateString('en-GB'); };
+const ukDate = iso => iso ? new Date(iso).toLocaleDateString('en-GB') : '';
+
 function shiftMonth(n) {
   const [y, m] = ym.split('-').map(Number);
   const d = new Date(y, m - 1 + n, 1);
@@ -85,6 +144,9 @@ function importCSV(text) {
   const iAmt = find(/^amount|value/), iOut = find(/paid out|money out|debit|withdraw/), iIn = find(/paid in|money in|credit|deposit/);
   if (iDate < 0 || (iAmt < 0 && iOut < 0 && iIn < 0)) return 'Could not find Date and Amount columns. Check the first row has headings.';
   let added = 0, skipped = 0;
+  // Lines already pulled in by the live bank connection are not added twice.
+  const pool = {};
+  S.bank.filter(b => b.src === 'live').forEach(b => { pool[dateKey(b)] = (pool[dateKey(b)] || 0) + 1; });
   for (const r of rows.slice(1)) {
     const date = parseDate(r[iDate]); if (!date) { skipped++; continue; }
     let amt;
@@ -94,6 +156,8 @@ function importCSV(text) {
     const desc = (iDesc >= 0 ? r[iDesc] : '').trim();
     const id = `${date}|${amt}|${desc}`;
     if (S.bank.some(b => b.id === id)) { skipped++; continue; }
+    const k = `${date}|${amt}`;
+    if (pool[k]) { pool[k]--; skipped++; continue; }
     S.bank.push({id, date, desc, amount: amt, txId: null}); added++;
   }
   const matched = autoMatch(); save();
@@ -146,14 +210,16 @@ function recView() {
   const bank = S.bank.filter(b => inMonth(b.date)).sort((a, b) => a.date < b.date ? 1 : -1);
   const un = bank.filter(b => !b.txId);
   const planned = S.tx.filter(t => inMonth(t.date) && !t.bankId);
-  let h = `<div class="card"><h2>Import bank statement</h2><p style="margin:0 0 10px;color:var(--muted)">Download a CSV from your bank's app or website and pick it here. Nothing leaves your phone.</p><input type="file" id="csv" accept=".csv,text/csv"><div class="acts"><button class="btn alt sm" id="rematch">Re-run matching</button></div>${msg ? `<p class="warn">${esc(msg)}</p>` : ''}</div>`;
+  let h = '';
+  if (L.links.length) h += `<div class="card"><h2>Live bank feed</h2><p style="margin:0 0 10px;color:var(--muted)">${esc(L.links.map(l => l.bank).join(', '))} · last synced ${ago(L.lastSync)}</p><button class="btn" data-lv="sync" ${busy ? 'disabled' : ''}>${busy ? 'Syncing…' : 'Sync from bank'}</button>${lmsg ? `<p class="warn">${esc(lmsg)}</p>` : ''}</div>`;
+  h += `<div class="card"><h2>Import bank statement</h2><p style="margin:0 0 10px;color:var(--muted)">Download a CSV from your bank's app or website and pick it here. Nothing leaves your phone.</p><input type="file" id="csv" accept=".csv,text/csv"><div class="acts"><button class="btn alt sm" id="rematch">Re-run matching</button></div>${msg ? `<p class="warn">${esc(msg)}</p>` : ''}</div>`;
   h += `<div class="card"><div class="sum"><div><b>${bank.length - un.length}</b><span>Matched</span></div><div><b class="${un.length ? 'warn' : ''}">${un.length}</b><span>Not in budget</span></div><div><b class="${planned.length ? 'warn' : ''}">${planned.length}</b><span>Not yet seen</span></div></div></div>`;
   h += '<div class="card"><h2>On your statement, not in your budget</h2>';
   if (!un.length) h += '<div class="empty">All clear.</div>';
   for (const b of un) {
     const type = b.amount < 0 ? 'debit' : 'credit';
     const opts = planned.filter(t => t.type === type).map(t => `<option value="${t.id}">${esc(t.desc || t.cat)} ${fmt(t.amount)} (${t.date.slice(8)}/${t.date.slice(5, 7)})</option>`).join('');
-    h += `<div class="row" style="display:block"><div style="display:flex;justify-content:space-between;gap:10px"><div class="l"><div>${esc(b.desc || 'Bank line')}</div><small>${b.date.slice(8)}/${b.date.slice(5, 7)}</small></div><div class="amt ${b.amount > 0 ? 'good' : ''}">${b.amount > 0 ? '+' : '−'}${fmt(Math.abs(b.amount))}</div></div><div class="acts"><button class="btn sm" data-addbank="${esc(b.id)}">Add to budget</button>${opts ? `<select data-pick="${esc(b.id)}" style="width:auto;max-width:55%"><option value="">Match to…</option>${opts}</select>` : ''}</div></div>`;
+    h += `<div class="row" style="display:block"><div style="display:flex;justify-content:space-between;gap:10px"><div class="l"><div>${esc(b.desc || 'Bank line')}</div><small>${b.date.slice(8)}/${b.date.slice(5, 7)}${b.account ? ' · ' + esc(b.account) : ''}</small></div><div class="amt ${b.amount > 0 ? 'good' : ''}">${b.amount > 0 ? '+' : '−'}${fmt(Math.abs(b.amount))}</div></div><div class="acts"><button class="btn sm" data-addbank="${esc(b.id)}">Add to budget</button>${opts ? `<select data-pick="${esc(b.id)}" style="width:auto;max-width:55%"><option value="">Match to…</option>${opts}</select>` : ''}</div></div>`;
   }
   h += '</div><div class="card"><h2>In your budget, not on the statement yet</h2>';
   if (!planned.length) h += '<div class="empty">All clear.</div>';
@@ -163,8 +229,29 @@ function recView() {
 
 function setView() {
   return `<div class="card"><h2>Backup</h2><p style="margin:0 0 10px;color:var(--muted)">Your data lives only on this phone. Save a backup now and then.</p><div class="acts"><button class="btn" id="export">Save backup</button></div><div class="acts"><button class="btn alt sm" id="copybk">Copy backup text</button></div><label style="margin-top:12px">Restore from backup file<input type="file" id="restore" accept=".json,application/json"></label><label>Or paste backup text<textarea id="pastebk" rows="3" placeholder="Paste backup text here"></textarea></label><button class="btn alt sm" id="pasterestore">Restore from text</button>${msg ? `<p class="warn">${esc(msg)}</p>` : ''}</div>
-  <div class="card"><h2>Danger zone</h2><button class="btn alt" id="wipe">Delete all data</button></div>
-  <div class="card"><h2>Live bank connection</h2><p style="margin:0;color:var(--muted)">Not switched on yet. Statement import works now. A live feed needs a small free server to hold your bank keys safely, which is the next step.</p></div>`;
+  ${liveView()}
+  <div class="card"><h2>Danger zone</h2><button class="btn alt" id="wipe">Delete all data</button></div>`;
+}
+
+function liveView() {
+  let h = `<div class="card"><h2>Live bank connection</h2><p style="margin:0 0 10px;color:var(--muted)">Pulls your bank transactions into Reconcile through your own bank bridge (a free Cloudflare Worker using Enable Banking). The passphrase stays on this device and is not saved in backups.</p>
+  <label>Bridge address<input id="lv-url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://pocket-bank.yourname.workers.dev" value="${esc(L.url)}"></label>
+  <label>Passphrase<input id="lv-key" type="password" autocomplete="off" value="${esc(L.key)}"></label>
+  <button class="btn alt sm" data-lv="save" ${busy ? 'disabled' : ''}>Save and check</button>`;
+  if (liveReady()) {
+    for (const l of L.links) {
+      h += `<div class="row"><div class="l"><div>${esc(l.bank)}<span class="chip ok">Connected</span></div><small>${l.accounts.map(a => esc(a.name + (a.last4 ? ' ••' + a.last4 : ''))).join(', ') || 'No accounts shared'}${l.valid_until ? ' · access until ' + ukDate(l.valid_until) : ''}</small></div></div>`;
+    }
+    if (L.waiting) h += `<p class="warn">Finished logging in to your bank? <button class="btn alt sm" data-lv="status">Check connection</button></p>`;
+    const opts = banksList.map(b => `<option>${esc(b.name)}</option>`).join('');
+    h += `<h2 style="margin-top:16px">${L.links.length ? 'Add or renew a bank' : 'Connect a bank'}</h2>`;
+    h += banksList.length
+      ? `<label>Bank<select id="lv-bank"><option value="">Choose your bank…</option>${opts}</select></label><button class="btn" data-lv="connect" ${busy ? 'disabled' : ''}>Connect</button>`
+      : `<button class="btn alt sm" data-lv="banks" ${busy ? 'disabled' : ''}>Load bank list</button>`;
+    if (L.links.length) h += `<div class="acts"><button class="btn sm" data-lv="sync" ${busy ? 'disabled' : ''}>Sync now</button><button class="btn alt sm" data-lv="disconnect" ${busy ? 'disabled' : ''}>Disconnect all</button></div><p class="note">Last synced ${ago(L.lastSync)}.</p>`;
+  }
+  if (lmsg) h += `<p class="warn">${esc(lmsg)}</p>`;
+  return h + '</div>';
 }
 
 
@@ -324,19 +411,50 @@ function wire() {
   const cb = $('#copybk');
   if (cb) cb.onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(S)); msg = 'Backup copied. Paste it somewhere safe.'; } catch (e) { msg = 'Could not copy. Use Save backup instead.'; } render(); };
   const pr = $('#pasterestore');
-  if (pr) pr.onclick = () => { try { const d = JSON.parse($('#pastebk').value); if (!d.tx) throw 0; S = {tx: d.tx, budgets: d.budgets || {}, bank: d.bank || [], calc: Object.assign(defCalc(), d.calc || {})}; save(); msg = 'Backup restored.'; } catch (e) { msg = 'That text is not a Pocket Budget backup.'; } render(); };
+  if (pr) pr.onclick = () => { try { const d = JSON.parse($('#pastebk').value); if (!d.tx) throw 0; S = {tx: d.tx, budgets: d.budgets || {}, bank: d.bank || [], calc: Object.assign(defCalc(), d.calc || {})}; save(); L.lastSync = ''; saveLive(); msg = 'Backup restored.'; } catch (e) { msg = 'That text is not a Pocket Budget backup.'; } render(); };
   const rs = $('#restore');
   if (rs) rs.onchange = async () => {
-    try { const d = JSON.parse(await rs.files[0].text()); if (!d.tx) throw 0; S = {tx: d.tx, budgets: d.budgets || {}, bank: d.bank || [], calc: Object.assign(defCalc(), d.calc || {})}; save(); msg = 'Backup restored.'; }
+    try { const d = JSON.parse(await rs.files[0].text()); if (!d.tx) throw 0; S = {tx: d.tx, budgets: d.budgets || {}, bank: d.bank || [], calc: Object.assign(defCalc(), d.calc || {})}; save(); L.lastSync = ''; saveLive(); msg = 'Backup restored.'; }
     catch (e) { msg = 'That file is not a Pocket Budget backup.'; }
     render();
   };
+  const lv = {
+    save: async f => {
+      L.url = (f.url || '').trim(); L.key = f.key || ''; banksList = []; saveLive();
+      if (!/^(https:\/\/|http:\/\/localhost)/.test(L.url)) throw new Error('The bridge address should start with https://');
+      await refreshStatus(); await loadBanks();
+      return `Bridge is working. ${L.links.length ? L.links.length + ' bank connection' + (L.links.length === 1 ? '' : 's') + ' found.' : 'Now connect a bank below.'}`;
+    },
+    banks: async () => { await loadBanks(); return banksList.length ? '' : 'No banks came back. Check your Enable Banking application is active.'; },
+    connect: async f => {
+      const bank = f.bank; if (!bank) throw new Error('Choose your bank first.');
+      const d = await api('/connect', {method: 'POST', body: {bank, country: 'GB'}});
+      L.waiting = true; saveLive();
+      location.href = d.url;
+      return 'Opening your bank…';
+    },
+    status: async () => (await refreshStatus()) ? await syncBank() : 'The bank login has not finished yet. Finish it, or tap Connect to start again.',
+    sync: () => syncBank(),
+    disconnect: async () => {
+      if (!confirm('Disconnect all banks from your bridge? Lines already pulled in stay.')) return '';
+      await api('/disconnect', {method: 'POST'}); L.links = []; saveLive(); return 'Disconnected.';
+    },
+  };
+  document.querySelectorAll('[data-lv]').forEach(b => b.onclick = () => run(lv[b.dataset.lv]));
   const wipe = $('#wipe');
-  if (wipe) wipe.onclick = () => { if (confirm('Delete everything on this phone? This cannot be undone.')) { S = {tx: [], budgets: {}, bank: [], calc: defCalc()}; save(); render(); } };
+  if (wipe) wipe.onclick = () => { if (confirm('Delete everything on this phone? This cannot be undone.')) { S = {tx: [], budgets: {}, bank: [], calc: defCalc()}; save(); L.lastSync = ''; saveLive(); render(); } };
 }
 
 $('#prev').onclick = () => { msg = ''; shiftMonth(-1); };
 $('#next').onclick = () => { msg = ''; shiftMonth(1); };
-document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; msg = ''; render(); });
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; msg = ''; if (!busy) lmsg = ''; render(); });
 render();
+// Coming back from the bank login: check the connection; otherwise top up the feed if it is over 6 hours old.
+function wake() {
+  if (!liveReady() || busy) return;
+  if (L.waiting) run(async () => (await refreshStatus()) ? await syncBank() : '');
+  else if (L.links.length && (!L.lastSync || Date.now() - new Date(L.lastSync) > 6 * 36e5)) run(syncBank);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wake(); });
+wake();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

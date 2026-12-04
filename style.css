@@ -263,3 +263,4 @@ header.plain .ttl{display:block;padding:9px 0}
 .tip::before{content:"";position:absolute;top:-6px;left:50%;width:12px;height:12px;background:var(--ink);transform:translateX(-50%) rotate(45deg);border-radius:2px}
 .tip span{flex:1}
 .tip button{border:0;border-radius:99px;padding:6px 12px;background:var(--bg);color:var(--ink);font:600 12.5px Inter,sans-serif;cursor:pointer}
+.addcat{width:100%;margin:10px 0 4px;padding:11px;font-size:15px;box-shadow:0 0 14px color-mix(in srgb,var(--out-strong) 40%,transparent)}

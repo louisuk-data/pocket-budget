@@ -36,8 +36,8 @@ android {
         applicationId 'uk.pocketbudget.app'
         minSdk 24
         targetSdk 34
-        versionCode 3
-        versionName '1.2'
+        versionCode 4
+        versionName '1.3'
     }
     signingConfigs {
         release {
@@ -99,6 +99,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.util.Base64;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
@@ -117,7 +118,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
     private Uri camUri;
-    private String pendingText;
+    private byte[] pendingBytes;
 
     // Lets the web app save exports and backups: Android asks where to put the file.
     public class Bridge {
@@ -138,14 +139,23 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void saveFile(final String name, final String mime, final String text) {
+            save(name, mime, text == null ? new byte[0] : text.getBytes(StandardCharsets.UTF_8));
+        }
+        // Excel and PDF files arrive as base64 because they are not plain text.
+        @JavascriptInterface
+        public void saveFileBase64(final String name, final String mime, final String b64) {
+            try { save(name, mime, Base64.decode(b64, Base64.DEFAULT)); }
+            catch (Exception e) { runOnUiThread(() -> Toast.makeText(MainActivity.this, "Could not read the file", Toast.LENGTH_LONG).show()); }
+        }
+        private void save(final String name, final String mime, final byte[] bytes) {
             runOnUiThread(() -> {
-                pendingText = text;
+                pendingBytes = bytes;
                 Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 i.setType(mime == null || mime.isEmpty() ? "text/plain" : mime);
                 i.putExtra(Intent.EXTRA_TITLE, name);
                 try { startActivityForResult(i, SAVE); }
-                catch (Exception e) { pendingText = null; Toast.makeText(MainActivity.this, "Could not open the save screen", Toast.LENGTH_LONG).show(); }
+                catch (Exception e) { pendingBytes = null; Toast.makeText(MainActivity.this, "Could not open the save screen", Toast.LENGTH_LONG).show(); }
             });
         }
     }
@@ -237,15 +247,15 @@ public class MainActivity extends Activity {
             fileCallback = null;
         }
         if (requestCode == SAVE) {
-            if (resultCode == RESULT_OK && data != null && data.getData() != null && pendingText != null) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && pendingBytes != null) {
                 try (OutputStream o = getContentResolver().openOutputStream(data.getData())) {
-                    o.write(pendingText.getBytes(StandardCharsets.UTF_8));
+                    o.write(pendingBytes);
                     Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
                 } catch (Exception e) {
                     Toast.makeText(this, "Could not save the file", Toast.LENGTH_LONG).show();
                 }
             }
-            pendingText = null;
+            pendingBytes = null;
         }
     }
 

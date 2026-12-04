@@ -221,3 +221,28 @@ body.hasbg .card{background:color-mix(in srgb,var(--bg) 84%,transparent);backdro
 .iqty{width:44px!important;flex:none;text-align:center;padding:8px 4px!important}
 .colhead{display:grid;grid-template-columns:22px 1fr 44px 84px 30px;gap:8px;font:600 10.5px Inter,sans-serif;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);padding:8px 0 0}
 .colhead span:first-child{grid-column:2}.colhead span:last-child{grid-column:4;text-align:right}
+
+/* compact summary card + quick add */
+.hero.compact{padding:15px 16px;border-radius:20px;margin-bottom:10px}
+.hero.compact .big{font-size:31px;margin:4px 0 10px}
+.hero.compact .trio b{font-size:15px}
+.quickbtns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 14px}
+.quickbtns .btn{padding:13px 10px;font-size:16px;border-radius:16px}
+.btn.inbtn{background:linear-gradient(135deg,#bff0d6,#8fe3b8);color:#0b3a25;box-shadow:0 0 14px rgba(143,227,184,.55)}
+.seg button.on.credit{background:#9be6bf;color:#0b3a25;box-shadow:0 0 14px rgba(143,227,184,.6)}
+.modal{position:fixed;inset:0;z-index:50;background:rgba(10,20,18,.45);display:flex;align-items:flex-end;justify-content:center;padding:0 0 env(safe-area-inset-bottom,0px);animation:fade .15s ease}
+.modal .sheet{background:var(--bg);color:var(--ink);width:100%;max-width:640px;max-height:92vh;overflow:auto;border-radius:24px 24px 0 0;padding:18px 18px 24px;box-shadow:0 -10px 40px rgba(0,0,0,.25);animation:up .2s ease}
+.modal .sheet.debit{border-top:4px solid var(--out-strong)}.modal .sheet.credit{border-top:4px solid #8fe3b8}
+.modal .close{width:38px;height:38px;border-radius:50%;border:1.5px solid var(--line);background:var(--card);color:var(--ink);font-size:16px;cursor:pointer}
+body.modal-open{overflow:hidden}
+@keyframes fade{from{opacity:0}}@keyframes up{from{transform:translateY(40px);opacity:.6}}
+/* header shows the month only on Budget and Entries */
+header .ttl{display:none;min-width:0}
+header.plain #prev,header.plain #next,header.plain #ptitle{display:none}
+header.plain .ttl{display:block;padding:9px 0}
+.exprow{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line)}.exprow:first-of-type{border-top:0}.exprow span{flex:1;font-size:14.5px}
+.mini{margin-top:5px;border:1px solid color-mix(in srgb,var(--accent) 45%,transparent);background:var(--card);color:var(--accent);border-radius:99px;padding:3px 9px;font:600 11.5px Inter,sans-serif;cursor:pointer}
+.mini.on{background:var(--tint)}
+.rrow .pr{width:84px;font-weight:600}.rrow .pr.out{color:var(--out)}.rrow .pr.in{color:var(--in)}
+.rrow.on .tick{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.rrow[hidden],.li[hidden]{display:none}

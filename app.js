@@ -243,8 +243,10 @@ function budgetView() {
   tx.filter(t => t.cat !== 'Income').forEach(t => spend[t.cat] = (spend[t.cat] || 0) - signed(t)); // refunds reduce spend
   const out = Object.values(spend).reduce((a, v) => a + v, 0);
   const net = inc - out;
-  let h = `<div class="hero compact"><small>Left ${p.kind === 'month' ? 'this month' : 'this period'}</small><div class="big">${fmt(net)}</div><div class="trio"><div><b class="inh">${fmt(inc)}</b><span>Money in</span></div><div><b class="outh">${fmt(out)}</b><span>Money out</span></div><div><b>${inc ? Math.max(0, Math.round(net / inc * 100)) : 0}%</b><span>Kept</span></div></div></div>`;
-  h += `<div class="quickbtns"><button class="btn outbtn" data-quick="debit">− Debit (out)</button><button class="btn inbtn" data-quick="credit">+ Credit (in)</button></div>`;
+  let h = `<div class="hero compact"><small>Left ${p.kind === 'month' ? 'this month' : 'this period'}</small><div class="big">${fmt(net)}</div><div class="trio"><div><b class="inh">${fmt(inc)}</b><span>Money in</span></div><div><b class="outh">${fmt(out)}</b><span>Money out</span></div><div><b>${inc ? Math.max(0, Math.round(net / inc * 100)) : 0}%</b><span>Kept</span></div></div>${tx.length ? '' : `<p class="emptyhint">Nothing added for ${p.kind === 'month' ? monthName(ym).split(' ')[0] : 'these dates'} yet. Add your first entry below.</p>`}</div>`;
+  const tip = !ls.get('pocketbudget.tip.add');
+  h += `<h2 class="addhead">Add an entry</h2><div class="quickbtns ${tx.length ? '' : 'pulse'}"><button class="btn outbtn" data-quick="debit">Add spending<small>Bills, shopping, food</small></button><button class="btn inbtn" data-quick="credit">Add income<small>Pay, refunds, gifts</small></button></div>
+  ${tip ? '<div class="tip" role="status"><span>Tap here to add what you spend or earn.</span><button id="tip-ok">Got it</button></div>' : ''}`;
   if (msg && tab === 'budget' && !quick) h += `<p class="warn" style="margin:-4px 2px 12px">${esc(msg)}</p>`;
   if (catEdit) h += catEditView();
   h += `<div class="card"><div class="h2row"><h2>Spending by category</h2>${catEdit ? '' : '<button class="btn alt sm" id="catedit">Edit categories</button>'}</div><p class="note" style="margin:0 0 8px">Tap a category to see what went into it.</p>`;
@@ -447,11 +449,11 @@ function entryForm() {
   <div class="tags" id="f-tags"></div>
   <label>Category${catField('f-cat', entryType === 'credit' ? 'Income' : 'Groceries')}</label>
   <label style="display:flex;gap:8px;align-items:center"><input id="f-rec" type="checkbox" style="width:auto"> Repeats every month</label>
-  <button class="btn ${entryType === 'debit' ? 'outbtn' : 'inbtn'}" id="add">${entryType === 'debit' ? 'Add money out' : 'Add money in'}</button>`;
+  <button class="btn ${entryType === 'debit' ? 'outbtn' : 'inbtn'}" id="add">${entryType === 'debit' ? 'Add spending' : 'Add income'}</button>`;
 }
 // Pop-up over the Budget page for adding money out or in; X or tapping outside closes it.
 function quickView() {
-  return `<div class="modal" id="qmodal" role="dialog" aria-modal="true" aria-labelledby="qtitle"><div class="sheet ${entryType}"><div class="h2row"><h2 id="qtitle">${entryType === 'debit' ? 'Add money out' : 'Add money in'}</h2><button class="close" id="qclose" aria-label="Close">✕</button></div>${entryForm()}</div></div>`;
+  return `<div class="modal" id="qmodal" role="dialog" aria-modal="true" aria-labelledby="qtitle"><div class="sheet ${entryType}"><div class="h2row"><h2 id="qtitle">${entryType === 'debit' ? 'Add spending' : 'Add income'}</h2><button class="close" id="qclose" aria-label="Close">✕</button></div>${entryForm()}</div></div>`;
 }
 function txView() {
   const p = period();
@@ -1246,7 +1248,8 @@ function draw() {
 
 function wire() {
   wirePeriod(); wireEntries(); wireList(); wireExport(); wireCats(); wireTheme(); wireRoutine();
-  document.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => { quick = entryType = b.dataset.quick; msg = ''; render(); setTimeout(() => { const a = $('#f-amt'); if (a) a.focus(); }, 60); });
+  const tipOk = $('#tip-ok'); if (tipOk) tipOk.onclick = () => { ls.set('pocketbudget.tip.add', '1'); render(); };
+  document.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => { ls.set('pocketbudget.tip.add', '1'); quick = entryType = b.dataset.quick; msg = ''; render(); setTimeout(() => { const a = $('#f-amt'); if (a) a.focus(); }, 60); });
   const qc = $('#qclose'); if (qc) qc.onclick = () => { quick = ''; render(); };
   const qm = $('#qmodal'); if (qm) qm.onclick = e => { if (e.target === qm) { quick = ''; render(); } };
   document.querySelectorAll('[data-c]').forEach(el => {
@@ -1272,7 +1275,7 @@ function wire() {
     if (isNaN(amount) || amount <= 0 || !date) { alert('Enter an amount and a date.'); return; }
     const desc = $('#f-desc').value.trim(), cat = catVal('f-cat');
     S.tx.push({id: uid(), date, desc, amount, type: entryType, cat, recurring: $('#f-rec').checked, bankId: null});
-    if (quick) { quick = ''; msg = `Added ${entryType === 'debit' ? 'money out' : 'money in'}: ${fmt(amount)}${desc ? ' for ' + desc : ''} (${cat}).`; }
+    if (quick) { quick = ''; msg = `Added ${entryType === 'debit' ? 'spending' : 'income'}: ${fmt(amount)}${desc ? ' for ' + desc : ''} (${cat}).`; }
     autoMatch(); save(); render();
   };
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
